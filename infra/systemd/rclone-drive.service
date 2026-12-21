@@ -1,0 +1,24 @@
+[Unit]
+Description=DEAMON 5TB Google Drive Mount (rclone)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=__USER__
+Group=__USER__
+ExecStartPre=/bin/mkdir -p /mnt/demon-drive __HOME__/.cache/rclone
+ExecStart=/usr/bin/rclone mount gdrive:DEAMON /mnt/demon-drive \
+  --config __HOME__/.config/rclone/rclone.conf \
+  --vfs-cache-mode writes \
+  --vfs-cache-max-size 2G \
+  --vfs-read-chunk-size 32M \
+  --buffer-size 16M \
+  --dir-cache-time 5m \
+  --allow-other
+ExecStop=/bin/fusermount -u /mnt/demon-drive
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

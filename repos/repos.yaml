@@ -1,0 +1,224 @@
+# DEAMON 20-Repository Registry
+# Fill in your 20 repo URLs, assigned GitHub account (acct1 or acct2), token env var, and exact mission.
+# Format is intentionally flat YAML key-value pairs per item so DEAMON reads & updates it natively with zero external bloat.
+
+repos:
+  - id: repo-01
+    name: COMPUTE
+    url: https://github.com/gunwxxr-svg/COMPUTE
+    account: acct1
+    branch: Deamon
+    role: self-brain
+    compute_enabled: true
+    workflow: build-demon.yml
+    token_env: GH_TOKEN_ACCT1
+    mission: Main DEAMON super-agent repository. Build linux/amd64 binaries in GitHub Actions, run self-upgrades on VM-2 canary before promoting to VM-1, and orchestrate all other 19 repos.
+
+  - id: repo-02
+    name: worker-02
+    url: https://github.com/OWNER/REPO_02
+    account: acct1
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT1
+    mission: Configure repo-02 link and describe what tasks/workflows DEAMON should execute here.
+
+  - id: repo-03
+    name: worker-03
+    url: https://github.com/OWNER/REPO_03
+    account: acct1
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT1
+    mission: Configure repo-03 link and task mission.
+
+  - id: repo-04
+    name: worker-04
+    url: https://github.com/OWNER/REPO_04
+    account: acct1
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT1
+    mission: Configure repo-04 link and task mission.
+
+  - id: repo-05
+    name: worker-05
+    url: https://github.com/OWNER/REPO_05
+    account: acct1
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT1
+    mission: Configure repo-05 link and task mission.
+
+  - id: repo-06
+    name: worker-06
+    url: https://github.com/OWNER/REPO_06
+    account: acct1
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT1
+    mission: Configure repo-06 link and task mission.
+
+  - id: repo-07
+    name: worker-07
+    url: https://github.com/OWNER/REPO_07
+    account: acct1
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT1
+    mission: Configure repo-07 link and task mission.
+
+  - id: repo-08
+    name: worker-08
+    url: https://github.com/OWNER/REPO_08
+    account: acct1
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT1
+    mission: Configure repo-08 link and task mission.
+
+  - id: repo-09
+    name: worker-09
+    url: https://github.com/OWNER/REPO_09
+    account: acct1
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT1
+    mission: Configure repo-09 link and task mission.
+
+  - id: repo-10
+    name: worker-10
+    url: https://github.com/OWNER/REPO_10
+    account: acct1
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT1
+    mission: Configure repo-10 link and task mission.
+
+  - id: repo-11
+    name: worker-11
+    url: https://github.com/OWNER/REPO_11
+    account: acct2
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT2
+    mission: Configure repo-11 link (Account 2) and task mission.
+
+  - id: repo-12
+    name: worker-12
+    url: https://github.com/OWNER/REPO_12
+    account: acct2
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT2
+    mission: Configure repo-12 link (Account 2) and task mission.
+
+  - id: repo-13
+    name: worker-13
+    url: https://github.com/OWNER/REPO_13
+    account: acct2
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT2
+    mission: Configure repo-13 link (Account 2) and task mission.
+
+  - id: repo-14
+    name: worker-14
+    url: https://github.com/OWNER/REPO_14
+    account: acct2
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT2
+    mission: Configure repo-14 link (Account 2) and task mission.
+
+  - id: repo-15
+    name: worker-15
+    url: https://github.com/OWNER/REPO_15
+    account: acct2
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT2
+    mission: Configure repo-15 link (Account 2) and task mission.
+
+  - id: repo-16
+    name: worker-16
+    url: https://github.com/OWNER/REPO_16
+    account: acct2
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT2
+    mission: Configure repo-16 link (Account 2) and task mission.
+
+  - id: repo-17
+    name: worker-17
+    url: https://github.com/OWNER/REPO_17
+    account: acct2
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT2
+    mission: Configure repo-17 link (Account 2) and task mission.
+
+  - id: repo-18
+    name: worker-18
+    url: https://github.com/OWNER/REPO_18
+    account: acct2
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT2
+    mission: Configure repo-18 link (Account 2) and task mission.
+
+  - id: repo-19
+    name: worker-19
+    url: https://github.com/OWNER/REPO_19
+    account: acct2
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT2
+    mission: Configure repo-19 link (Account 2) and task mission.
+
+  - id: repo-20
+    name: worker-20
+    url: https://github.com/OWNER/REPO_20
+    account: acct2
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT2
+    mission: Configure repo-20 link (Account 2) and task mission.

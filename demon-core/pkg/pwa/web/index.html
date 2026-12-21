@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#ff3b5c">
+  <title>DEAMON · Control</title>
+  <link rel="manifest" href="/app/manifest.json">
+  <link rel="icon" href="/app/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <img src="/app/icon.svg" alt="DEAMON">
+    <span>DEAMON</span>
+  </div>
+  <div class="row">
+    <span id="connPill" class="pill">Locked</span>
+    <button id="refreshBtn" class="sec sm">Sync</button>
+  </div>
+</header>
+
+<main>
+  <section id="authCard" class="card">
+    <h2>Connect to DEAMON (VM-1)</h2>
+    <p class="muted">Enter your 12-character <code>DEMON_TOKEN</code> from <code>/etc/demon/secrets.env</code> or <code>~/.demon_bridge/csrf_token.txt</code>.</p>
+    <div class="row mt">
+      <input id="tokenInput" type="password" placeholder="12-char DEMON_TOKEN" autocomplete="off">
+      <button id="loginBtn">Unlock Console</button>
+    </div>
+    <p id="authErr" class="muted mt" style="color:var(--bad)"></p>
+  </section>
+
+  <div id="appBody" class="hidden">
+    <!-- TAB 1: AGENTS -->
+    <section id="tab-agents" class="tab-panel">
+      <div class="card">
+        <div class="row between">
+          <h3>Main Agent & Subagents</h3>
+          <button id="ctxBtn" class="sec sm">Blueprint</button>
+        </div>
+        <div id="agentGrid" class="grid mt"></div>
+      </div>
+
+      <div class="card">
+        <h3>Run Task</h3>
+        <div class="row mt">
+          <select id="taskAgent">
+            <option value="main">DEAMON Main (Auto-Best Agent)</option>
+            <option value="agy">Subagent: Antigravity (agy)</option>
+            <option value="claude">Subagent: Claude Code</option>
+            <option value="codex">Subagent: Codex</option>
+            <option value="opencode">Subagent: OpenCode</option>
+            <option value="dsh">Subagent: DeepSeek Harness</option>
+            <option value="shell">Direct VM-1 Bash Shell</option>
+          </select>
+          <select id="taskRepo">
+            <option value="">Default Workspace</option>
+          </select>
+        </div>
+        <textarea id="taskPrompt" class="mt" placeholder="Give DEAMON Main or a specific subagent a daily task, coding command, or workflow job..."></textarea>
+        <div class="row mt">
+          <button id="runTaskBtn">Execute Task</button>
+          <span id="taskMsg" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Recent Tasks</h3>
+        <div id="taskList" class="mt"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: 20 REPOS & COMPUTE -->
+    <section id="tab-repos" class="tab-panel hidden">
+      <div class="card">
+        <div class="row between">
+          <h3>Cloud Compute Dispatcher (GitHub Actions)</h3>
+          <span id="repoSummary" class="pill">0 / 20</span>
+        </div>
+        <div class="row mt">
+          <select id="computeRepo"><option value="auto">Auto-Pick Available Worker Repo</option></select>
+          <input id="computeTask" placeholder="Task / workflow input (e.g. build, scrape, test-suite)">
+          <button id="dispatchBtn">Dispatch Compute</button>
+        </div>
+        <pre id="computeOut" class="hidden"></pre>
+      </div>
+
+      <div class="card">
+        <h3>Recent Workflow Runs</h3>
+        <div id="runsList" class="mt muted">Loading...</div>
+      </div>
+
+      <div class="card">
+        <h3>20-Repo Registry & Missions</h3>
+        <div id="reposList" class="mt"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 2-VM CLUSTER -->
+    <section id="tab-cluster" class="tab-panel hidden">
+      <div class="card">
+        <h3>VM-1 (Prod Brain) vs VM-2 (Clone Sandbox)</h3>
+        <div id="clusterView" class="mt"></div>
+        <div class="row mt">
+          <button id="cloneSyncBtn" class="sec">Sync Repo to VM-2</button>
+          <button id="upgradeBtn">Canary Self-Upgrade</button>
+          <button id="rollbackBtn" class="warn">Rollback .prev</button>
+        </div>
+        <pre id="clusterOut" class="hidden"></pre>
+      </div>
+    </section>
+
+    <!-- TAB 4: 5TB GOOGLE DRIVE -->
+    <section id="tab-drive" class="tab-panel hidden">
+      <div class="card">
+        <div class="row between">
+          <h3>5TB Google Drive & VM Disk</h3>
+          <button id="backupBtn" class="sm">Backup State Now</button>
+        </div>
+        <div id="driveStats" class="mt"></div>
+      </div>
+      <div class="card">
+        <div class="row between">
+          <h3>Drive Browser (<span id="drivePath">/</span>)</h3>
+          <button id="driveRootBtn" class="sec sm">Root</button>
+        </div>
+        <div id="driveFiles" class="mt"></div>
+      </div>
+    </section>
+
+    <!-- TAB 5: AGY LOGIN & SETTINGS -->
+    <section id="tab-auth" class="tab-panel hidden">
+      <div class="card">
+        <h3>AGY Google Accounts</h3>
+        <div id="agyAccountsView" class="mt muted">Loading...</div>
+        <div class="row mt">
+          <button id="agySaveBtn" class="sec sm">Save Current</button>
+          <button id="agyClearBtn" class="sec sm">Sign Out Locally</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Method 1: Direct Token Import (No Browser Redirect Needed)</h3>
+        <p class="muted">Paste contents of local <code>~/.gemini/jetski-standalone-oauth-token</code> (or saved account JSON) from your phone/PC to log VM-1 into AGY immediately.</p>
+        <textarea id="agyTokenJson" placeholder='{"id_token_email":"you@gmail.com","token":{"refresh_token":"..."}}'></textarea>
+        <div class="row mt">
+          <button id="agyImportBtn">Import & Activate AGY</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Method 2: Headless Google OAuth Relay</h3>
+        <div class="row mt">
+          <button id="agyStartOauthBtn" class="sec">1. Start Google Login</button>
+          <a id="agyOauthLink" class="pill ok hidden" target="_blank" rel="noopener">2. Open Google Sign-In</a>
+        </div>
+        <input id="agyCallbackUrl" class="mt" placeholder="3. Paste failed http://localhost:PORT/... redirect URL here">
+        <div class="row mt">
+          <button id="agyFinishOauthBtn">4. Complete AGY Sign-In</button>
+        </div>
+        <p id="agyAuthMsg" class="muted mt"></p>
+      </div>
+
+      <div class="card">
+        <h3>Mobile App Settings</h3>
+        <button id="logoutAppBtn" class="warn sm">Lock / Clear Saved Token</button>
+      </div>
+    </section>
+  </div>
+</main>
+
+<nav id="tabBar" class="tabs hidden">
+  <button data-tab="agents" class="active">Agents</button>
+  <button data-tab="repos">20 Repos</button>
+  <button data-tab="cluster">2-VM</button>
+  <button data-tab="drive">5TB Drive</button>
+  <button data-tab="auth">AGY Auth</button>
+</nav>
+
+<script src="/app/app.js"></script>
+</body>
+</html>

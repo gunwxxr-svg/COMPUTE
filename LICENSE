@@ -1,0 +1,51 @@
+================================================================================
+DEAMON (Demon Agent) — COMBINED LICENSE & OWNERSHIP NOTICE
+================================================================================
+
+PART 1 — EXCLUSIVE RIGHTS FOR ORIGINAL DEAMON ARCHITECTURE & MODIFICATIONS BY X
+--------------------------------------------------------------------------------
+DEAMON (Demon Agent) — including all original modules, rebranding, multi-VM
+cluster orchestrator (pkg/cluster), 20-repository & 2-account control plane
+(pkg/repos), GitHub Actions cloud compute dispatcher (pkg/compute), 5 TB
+Google Drive storage engine (pkg/storage), unified Main/Subagent task runner
+(pkg/orchestrator), live self-awareness blueprint (pkg/selfaware), Mobile PWA
+(pkg/pwa & mobile-pwa), Oracle Cloud infrastructure automation (infra/), and
+all future additions built on top of the upstream core — is created and owned by
+X ("Author").
+
+All new original work, enhancements, integrations, branding ("DEAMON" / "Demon
+Agent"), configurations, and deployments created by X are reserved exclusively
+for X's private, autonomous, and personal operational use. No third party is
+granted any ownership, control, commercial, or redistribution claim over X's
+private deployment, tokens, workflows, or custom extensions.
+
+PART 2 — UPSTREAM OPEN-SOURCE BASE COMPONENT COMPLIANCE (GPL-3.0)
+--------------------------------------------------------------------------------
+The underlying headless server bridge foundation in `demon-core/` derives from
+an open-source Go bridge base:
+  Upstream Copyright (C) 2026 Santosh Kurmi
+  Licensed under the GNU General Public License v3.0 (GPL-3.0) or later.
+
+In compliance with Section 5(a) of the GNU General Public License v3.0:
+  - This project carries prominent notices stating that it has been heavily
+    modified, stripped of Android/mobile client subsystems, rebranded as DEAMON,
+    and extended by X on December 21, 2026.
+  - Because this repository and its built binaries are operated privately by X
+    (and not distributed to external third parties), full source remains under
+    X's exclusive private control. If any modified GPL-3.0 derivative binary is
+    ever distributed externally, corresponding source for the GPL-3.0 base
+    portions applies under GPL-3.0.
+
+See THIRD_PARTY_NOTICES.md for third-party Go library and asset notices.
+
+--------------------------------------------------------------------------------
+GNU GENERAL PUBLIC LICENSE
+Version 3, 29 June 2007
+
+Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
+Everyone is permitted to copy and distribute verbatim copies of this license
+document, but changing it is not allowed.
+
+For the complete verbatim text of GNU GPL v3.0 governing the upstream Go base:
+https://www.gnu.org/licenses/gpl-3.0.txt
+================================================================================

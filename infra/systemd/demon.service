@@ -1,0 +1,22 @@
+[Unit]
+Description=DEAMON (Demon Agent) 24/7 Autonomous Super-Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+Group=__USER__
+WorkingDirectory=__HOME__/COMPUTE
+EnvironmentFile=-/etc/demon/secrets.env
+Environment=HOME=__HOME__
+Environment=PATH=__HOME__/.local/bin:__HOME__/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/demon/demon -f --bind 127.0.0.1 --port 1234 --hub-port 1235 --no-agy-patch --no-telemetry -d __HOME__/COMPUTE
+Restart=always
+RestartSec=4
+LimitNOFILE=65535
+MemoryHigh=700M
+MemoryMax=900M
+
+[Install]
+WantedBy=multi-user.target

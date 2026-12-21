@@ -1,0 +1,17 @@
+# DEAMON 2 GitHub Accounts Configuration Template
+# Copy to repos/accounts.yaml (gitignored) or configure in /etc/demon/secrets.env
+
+accounts:
+  - id: acct1
+    username: gunwxxr-svg
+    email: account1@example.com
+    token_env: GH_TOKEN_ACCT1
+    role: primary-control
+    notes: Primary GitHub account hosting main DEAMON COMPUTE repo & primary compute workers
+
+  - id: acct2
+    username: second-github-username
+    email: account2@example.com
+    token_env: GH_TOKEN_ACCT2
+    role: secondary-compute
+    notes: Secondary GitHub account for overflow compute workflows & parallel repos

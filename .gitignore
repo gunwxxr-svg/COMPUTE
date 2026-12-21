@@ -1,0 +1,27 @@
+# Build artifacts & binaries
+demon-core/demon
+demon-core/demon-linux-amd64
+demon-core/demon-linux-arm64
+demon-core/bin/
+output/
+*.exe
+*.test
+
+# Secrets & local runtime credentials (NEVER commit tokens!)
+.env
+*.env.local
+*.secret
+*.secret.*
+*.token
+*.pem
+*.key
+repos/secrets.env
+repos/accounts.yaml
+repos/*.local.yaml
+repos/*.secret.yaml
+rclone.conf
+.demon/
+.demon_bridge/
+.gemini/
+.claude/
+logs/

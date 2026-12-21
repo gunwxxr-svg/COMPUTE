@@ -1,0 +1,48 @@
+name: Build DEAMON Cloud Binary
+
+on:
+  push:
+    branches:
+      - Deamon
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux-amd64:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: demon-core
+
+    steps:
+      - name: Checkout DEAMON
+        uses: actions/checkout@v4
+
+      - name: Sync version.json
+        working-directory: .
+        run: cp version.json demon-core/pkg/buildinfo/version.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: demon-core/go.mod
+
+      - name: Run Go Tests
+        run: go test ./...
+
+      - name: Build Static linux/amd64 Binary
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath -ldflags="-s -w" -o demon-linux-amd64 .
+          ls -lh demon-linux-amd64
+          ./demon-linux-amd64 --mode-json
+
+      - name: Upload Artifact (demon-linux-amd64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: demon-linux-amd64
+          path: demon-core/demon-linux-amd64
+          retention-days: 30

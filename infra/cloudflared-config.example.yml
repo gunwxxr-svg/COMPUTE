@@ -1,0 +1,10 @@
+# Example named Cloudflare Tunnel configuration for permanent HTTPS PWA URL (e.g. demon.yourdomain.com)
+# Replace <TUNNEL_UUID> and hostname, then save to ~/.cloudflared/config.yml on VM-1
+
+tunnel: <TUNNEL_UUID>
+credentials-file: /home/ubuntu/.cloudflared/<TUNNEL_UUID>.json
+
+ingress:
+  - hostname: demon.yourdomain.com
+    service: http://127.0.0.1:1234
+  - service: http_status:404

@@ -1,0 +1,38 @@
+# Copy this file to `.github/workflows/demon-compute-worker.yml` inside your 19 worker repositories
+# so DEAMON can offload heavy jobs from the 1GB Oracle VMs onto GitHub Actions (16GB RAM runners).
+name: DEAMON Compute Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Task label or mission identifier
+        required: false
+        default: worker-job
+      command:
+        description: Shell command or script to execute in this worker repo
+        required: false
+        default: echo "DEAMON worker ready on $(uname -a)"
+
+jobs:
+  compute:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Execute DEAMON Compute Task
+        env:
+          DEMON_TASK: ${{ inputs.task }}
+        run: |
+          mkdir -p demon_output
+          echo "Task: $DEMON_TASK" | tee demon_output/run.log
+          bash -e -c "${{ inputs.command }}" | tee -a demon_output/run.log
+
+      - name: Upload Output Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demon-output-${{ github.run_id }}
+          path: demon_output/
+          retention-days: 14
