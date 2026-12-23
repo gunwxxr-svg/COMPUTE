@@ -72,4 +72,40 @@ func TestDispatchAutoSelectsWorkerRepo(t *testing.T) {
 	if len(raw) == 0 || res["repo_id"] != "repo-02" {
 		t.Fatalf("unexpected dispatch result: %s", string(raw))
 	}
+
+	// Add repo-03 on acct3 and test round-robin + explicit account filter
+	yaml += `  - id: repo-03
+    name: worker-03
+    url: https://github.com/acct3user/worker-03
+    account: acct3
+    branch: main
+    role: compute-worker
+    compute_enabled: true
+    workflow: demon-compute-worker.yml
+    token_env: GH_TOKEN_ACCT3
+    mission: Compute 3
+`
+	if err := os.WriteFile(regPath, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_TOKEN_ACCT3", "tok-3")
+
+	r1, err := cm.DispatchWithAccount(context.Background(), "auto", "", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := cm.DispatchWithAccount(context.Background(), "auto", "", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1["repo_id"] == r2["repo_id"] {
+		t.Fatalf("expected round-robin to alternate workers, got %v and %v", r1["repo_id"], r2["repo_id"])
+	}
+	r3, err := cm.DispatchWithAccount(context.Background(), "auto", "acct3", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r3["repo_id"] != "repo-03" || gotAuth != "Bearer tok-3" {
+		t.Fatalf("expected acct3 filter to hit repo-03 with tok-3, got %+v auth=%s", r3, gotAuth)
+	}
 }

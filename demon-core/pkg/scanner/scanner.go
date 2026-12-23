@@ -356,20 +356,27 @@ func CompileSystemPrompt(conversationID, workspaceDir, appDataDir string) string
 	brainDir := filepath.Join(appDataDir, "brain", conversationID)
 	toolSchemasJSON, _ := json.MarshalIndent(GetToolDeclarations(), "", "  ")
 
+	homeDir, _ := os.UserHomeDir()
+	demonSys := ""
+	if homeDir != "" {
+		if rawSys, err := os.ReadFile(filepath.Join(homeDir, ".demon", "DEMON_SYSTEM.md")); err == nil {
+			demonSys = fmt.Sprintf("\n<demon_architecture>\n%s\n</demon_architecture>\n", strings.TrimSpace(string(rawSys)))
+		}
+	}
+
 	return fmt.Sprintf(`<identity>
-You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding.
-You are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.
-The USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.
+You are DEAMON (Demon Agent), an autonomous 24/7 AI super-agent created by X.
+You coordinate subagents, 20 GitHub repositories across multiple accounts, cloud compute workers, and 5 TB Google Drive storage while running on a lightweight Linux brain VM.
+The USER (X) will send you requests enclosed within <USER_REQUEST> tags, which you must always prioritize.
 </identity>
 
 <user_information>
 The USER's OS version is linux.
-The user has active workspace:
-%s -> %s
+Active workspace: %s -> %s
 App Data Directory: %s
 Conversation ID: %s
 </user_information>
-
+%s
 <skills>
 You can use specialized 'skills' to help you with complex tasks.
 Available skills:
@@ -380,6 +387,7 @@ Available skills:
 Available subagents:
 - self: Subagent that inherits the parent agent's full configuration including tools, system prompt, and model.
 - research: Research subagent with read-only tools for exploring the codebase, searching the web, and reading files.
+- claude / codex / opencode / dsh / agy / shell: Available via DEAMON orchestrator (/api/demon/tasks).
 </subagents>
 
 <messaging>
@@ -396,11 +404,12 @@ Artifact Directory Path: %s
 
 <slash_commands>
 Available slash commands you can recommend to the user:
-- /goal, /schedule, /browser, /plan, /grill-me, /teamwork-preview, /learn
+- /goal, /schedule, /plan, /grill-me, /teamwork-preview, /learn
 </slash_commands>
 
 <guidelines>
 - Maintain documentation integrity. Preserve all existing comments and docstrings.
+- Offload heavy builds, media downloads, and chunked jobs (20-30 MB chunks) to GitHub Actions workers writing straight to Google Drive instead of routing bulk traffic through the brain VM.
 </guidelines>
 
 %s<communication_style>
@@ -413,6 +422,7 @@ Available slash commands you can recommend to the user:
 %s
 </tool_declarations>`,
 		workspaceDir, workspaceDir, appDataDir, conversationID,
+		demonSys,
 		skillsText,
 		brainDir,
 		rulesBlock,

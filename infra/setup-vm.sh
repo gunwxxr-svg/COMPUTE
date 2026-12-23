@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # DEAMON (Demon Agent) — Oracle Cloud 1GB AMD Micro VM Bootstrap Script
-# Run on BOTH VM-1 (prod) and VM-2 (clone):
+# Run on GCP e2-micro (recommended), prod VM-1, or clone VM-2:
+#   bash infra/setup-vm.sh gcp
 #   bash infra/setup-vm.sh prod
 #   bash infra/setup-vm.sh clone
 # ==============================================================================
 set -euo pipefail
 
-ROLE="${1:-prod}"
+ROLE="${1:-gcp}"
 USER_NAME="${SUDO_USER:-$USER}"
 HOME_DIR="$(eval echo "~$USER_NAME")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 echo "============================================================"
-echo "  DEAMON Oracle 1GB Micro VM Setup  |  Role: $ROLE ($USER_NAME)"
+echo "  DEAMON 1GB Micro VM Setup  |  Role: $ROLE ($USER_NAME)"
 echo "============================================================"
 
-# 1. Add 4GB Swap to prevent OOM crashes on 1GB RAM Oracle Micro VM
+# 1. Add 4GB Swap to prevent OOM crashes on 1GB RAM VM
 if [ ! -f /swapfile ]; then
   echo "[1/7] Creating 4GB swapfile..."
   sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=progress
@@ -36,12 +37,12 @@ echo "[2/7] Installing system packages..."
 sudo apt-get update -y
 sudo apt-get install -y curl git tmux unzip jq fuse3 ca-certificates gnupg
 
-# Allow FUSE non-root mounts (needed for rclone /mnt/demon-drive)
+# Allow FUSE non-root mounts (used only in non-GCP mount mode)
 if grep -q '^#user_allow_other' /etc/fuse.conf 2>/dev/null; then
   sudo sed -i 's/^#user_allow_other/user_allow_other/' /etc/fuse.conf
 fi
 
-# 3. Install rclone (for 5TB Google Drive) & GitHub CLI (gh)
+# 3. Install rclone (for 5TB Google Drive API) & GitHub CLI (gh)
 echo "[3/7] Installing rclone & GitHub CLI..."
 if ! command -v rclone >/dev/null 2>&1; then
   curl -fsSL https://rclone.org/install.sh | sudo bash
@@ -54,7 +55,7 @@ if ! command -v gh >/dev/null 2>&1; then
   sudo apt-get update -y && sudo apt-get install -y gh
 fi
 
-# 4. Install cloudflared (HTTPS tunnel for Mobile PWA without exposing VM ports)
+# 4. Install cloudflared (HTTPS tunnel for Mobile PWA without opening firewall ports)
 echo "[4/7] Installing cloudflared..."
 if ! command -v cloudflared >/dev/null 2>&1; then
   curl -fsSL -o /tmp/cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
@@ -66,17 +67,24 @@ fi
 echo "[5/7] Setting up /opt/demon, /etc/demon, /mnt/demon-drive..."
 sudo mkdir -p /opt/demon /etc/demon /mnt/demon-drive
 sudo chown -R "$USER_NAME:$USER_NAME" /opt/demon /mnt/demon-drive
-mkdir -p "$HOME_DIR/projects" "$HOME_DIR/.demon" "$HOME_DIR/.demon_bridge" "$HOME_DIR/.gemini"
+mkdir -p "$HOME_DIR/projects" "$HOME_DIR/.demon" "$HOME_DIR/.demon_bridge" "$HOME_DIR/.gemini" "$HOME_DIR/.config/rclone"
 
 if [ ! -f /etc/demon/secrets.env ]; then
   sudo cp "$REPO_ROOT/repos/secrets.example.env" /etc/demon/secrets.env
   RAND_TOK="$(tr -dc 'a-z0-9' </dev/urandom | head -c 12 || echo 'demon1234567')"
   sudo sed -i "s/^DEMON_TOKEN=.*/DEMON_TOKEN=$RAND_TOK/" /etc/demon/secrets.env
-  if [ "$ROLE" = "clone" ]; then
-    echo "DEMON_NODE_ROLE=clone-vm2" | sudo tee -a /etc/demon/secrets.env >/dev/null
-  else
-    echo "DEMON_NODE_ROLE=prod-vm1" | sudo tee -a /etc/demon/secrets.env >/dev/null
-  fi
+  case "$ROLE" in
+    clone)
+      echo "DEMON_NODE_ROLE=clone-vm2" | sudo tee -a /etc/demon/secrets.env >/dev/null
+      ;;
+    gcp)
+      sudo sed -i "s/^DEMON_DRIVE_MODE=.*/DEMON_DRIVE_MODE=api/" /etc/demon/secrets.env
+      echo "DEMON_NODE_ROLE=gcp-e2-brain" | sudo tee -a /etc/demon/secrets.env >/dev/null
+      ;;
+    *)
+      echo "DEMON_NODE_ROLE=prod-vm1" | sudo tee -a /etc/demon/secrets.env >/dev/null
+      ;;
+  esac
   sudo chown "$USER_NAME:$USER_NAME" /etc/demon/secrets.env
   sudo chmod 600 /etc/demon/secrets.env
   echo "  -> Generated /etc/demon/secrets.env with DEMON_TOKEN=$RAND_TOK"
@@ -93,7 +101,7 @@ sed "s|__USER__|$USER_NAME|g; s|__HOME__|$HOME_DIR|g" "$REPO_ROOT/infra/systemd/
 sudo systemctl daemon-reload
 sudo systemctl enable demon
 
-# 7. Place prebuilt binary if found in /tmp/demon or repo output
+# 7. Place prebuilt binary if found in /tmp/demon
 if [ -f /tmp/demon ]; then
   cp /tmp/demon /opt/demon/demon
   chmod 755 /opt/demon/demon
@@ -102,7 +110,12 @@ fi
 
 echo "[7/7] Setup complete!"
 echo "Next:"
-echo "  1. Edit /etc/demon/secrets.env (add GH_TOKEN_ACCT1, GH_TOKEN_ACCT2, VM2_HOST)."
-echo "  2. Put compiled 'demon' binary at /opt/demon/demon (chmod +x) and run: sudo systemctl restart demon"
-echo "  3. Setup 5TB Google Drive: rclone config (remote name: gdrive) -> sudo systemctl enable --now rclone-drive"
-echo "  4. Start PWA Tunnel: cloudflared tunnel --url http://127.0.0.1:1234"
+echo "  1. Edit /etc/demon/secrets.env (add GH_TOKEN_ACCT1, GH_TOKEN_ACCT2, GH_TOKEN_ACCT3)."
+echo "  2. Configure rclone with your custom Google Cloud OAuth Client ID (In Production): rclone config"
+if [ "$ROLE" = "gcp" ]; then
+  echo "  3. GCP Mode active (DEMON_DRIVE_MODE=api): DO NOT enable rclone-drive FUSE mount (saves RAM & 1GB/mo egress)."
+  echo "  4. Push RCLONE_CONF_B64 + worker workflow to all repos: bash ~/COMPUTE/scripts/sync_workers.sh"
+else
+  echo "  3. Optional FUSE mount (non-GCP high-bandwidth VPS): sudo systemctl enable --now rclone-drive"
+fi
+echo "  5. Start PWA Tunnel: tmux new -s tunnel 'cloudflared tunnel --url http://127.0.0.1:1234'"

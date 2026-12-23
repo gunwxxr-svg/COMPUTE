@@ -5,13 +5,16 @@ package compute
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"demon-agent/pkg/repos"
@@ -24,6 +27,7 @@ type Manager struct {
 	HomeDir    string
 	APIBase    string
 	Client     *http.Client
+	rrCounter  atomic.Uint64
 }
 
 // NewManager creates a GitHub Actions compute dispatcher.
@@ -42,14 +46,20 @@ func NewManager(homeDir string, repoMgr *repos.Manager) *Manager {
 }
 
 func (m *Manager) resolveRepo(query string) (repos.RepoEntry, string, error) {
+	return m.resolveRepoWithAccount(query, "")
+}
+
+func (m *Manager) resolveRepoWithAccount(query, accountFilter string) (repos.RepoEntry, string, error) {
 	q := strings.TrimSpace(query)
-	if q == "" || strings.EqualFold(q, "auto") {
+	acct := strings.TrimSpace(accountFilter)
+	if q == "" || strings.EqualFold(q, "auto") || strings.EqualFold(q, "round-robin") {
 		list, err := m.Repos.Load()
 		if err != nil {
 			return repos.RepoEntry{}, "", err
 		}
-		// Prefer dedicated compute worker repos first, then fall back to repo-01.
+		// Prefer dedicated compute worker repos first (optionally filtered by account), then fall back to repo-01.
 		for pass := 0; pass < 2; pass++ {
+			var candidates []repos.RepoEntry
 			for _, e := range list {
 				if !e.Configured || !e.ComputeEnabled {
 					continue
@@ -57,9 +67,17 @@ func (m *Manager) resolveRepo(query string) (repos.RepoEntry, string, error) {
 				if pass == 0 && e.Role == "self-brain" {
 					continue
 				}
-				if tok := m.Repos.ResolveToken(e); tok != "" {
-					return e, tok, nil
+				if acct != "" && !strings.EqualFold(e.Account, acct) {
+					continue
 				}
+				if m.Repos.ResolveToken(e) != "" {
+					candidates = append(candidates, e)
+				}
+			}
+			if len(candidates) > 0 {
+				idx := int(m.rrCounter.Add(1)-1) % len(candidates)
+				chosen := candidates[idx]
+				return chosen, m.Repos.ResolveToken(chosen), nil
 			}
 		}
 		return repos.RepoEntry{}, "", fmt.Errorf("no configured compute repository with an available GitHub token")
@@ -110,7 +128,12 @@ func (m *Manager) githubReq(ctx context.Context, method, path, token string, bod
 
 // Dispatch triggers a GitHub Actions workflow_dispatch event.
 func (m *Manager) Dispatch(ctx context.Context, repoQuery, workflow, ref string, inputs map[string]string) (map[string]any, error) {
-	entry, tok, err := m.resolveRepo(repoQuery)
+	return m.DispatchWithAccount(ctx, repoQuery, "", workflow, ref, inputs)
+}
+
+// DispatchWithAccount triggers a GitHub Actions workflow_dispatch event with optional account filter (acct1/acct2/acct3).
+func (m *Manager) DispatchWithAccount(ctx context.Context, repoQuery, accountFilter, workflow, ref string, inputs map[string]string) (map[string]any, error) {
+	entry, tok, err := m.resolveRepoWithAccount(repoQuery, accountFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +287,63 @@ func (m *Manager) CollectArtifacts(ctx context.Context, repoQuery string, runID 
 	return map[string]any{"success": true, "directory": destDir, "files": saved}, nil
 }
 
+func (m *Manager) rcloneConfPath() string {
+	if p := strings.TrimSpace(os.Getenv("RCLONE_CONFIG")); p != "" {
+		return p
+	}
+	return filepath.Join(m.HomeDir, ".config", "rclone", "rclone.conf")
+}
+
+// SyncRcloneSecrets pushes base64-encoded rclone.conf as Encrypted Secret RCLONE_CONF_B64 to configured repos.
+func (m *Manager) SyncRcloneSecrets(ctx context.Context, repoFilter string) (map[string]any, error) {
+	ghBin, err := exec.LookPath("gh")
+	if err != nil {
+		return nil, fmt.Errorf("gh CLI not installed on VM")
+	}
+	confPath := m.rcloneConfPath()
+	rawConf, err := os.ReadFile(confPath)
+	if err != nil || len(bytes.TrimSpace(rawConf)) == 0 {
+		return nil, fmt.Errorf("rclone config not found or empty at %s (run `rclone config` first)", confPath)
+	}
+	encoded := base64.StdEncoding.EncodeToString(rawConf)
+
+	list, err := m.Repos.Load()
+	if err != nil {
+		return nil, err
+	}
+	results := []map[string]any{}
+	okCount := 0
+	for _, e := range list {
+		if !e.Configured {
+			continue
+		}
+		if repoFilter != "" && !strings.EqualFold(e.ID, repoFilter) && !strings.EqualFold(e.OwnerRepo, repoFilter) && !strings.EqualFold(e.Name, repoFilter) {
+			continue
+		}
+		tok := m.Repos.ResolveToken(e)
+		if tok == "" {
+			results = append(results, map[string]any{"repo": e.OwnerRepo, "ok": false, "error": "missing token"})
+			continue
+		}
+		cmd := exec.CommandContext(ctx, ghBin, "secret", "set", "RCLONE_CONF_B64", "--repo", e.OwnerRepo)
+		cmd.Env = append(os.Environ(), "GH_TOKEN="+tok)
+		cmd.Stdin = strings.NewReader(encoded)
+		out, cerr := cmd.CombinedOutput()
+		if cerr != nil {
+			results = append(results, map[string]any{"repo": e.OwnerRepo, "account": e.Account, "ok": false, "error": strings.TrimSpace(string(out))})
+		} else {
+			okCount++
+			results = append(results, map[string]any{"repo": e.OwnerRepo, "account": e.Account, "ok": true})
+		}
+	}
+	return map[string]any{
+		"success": okCount > 0,
+		"synced":  okCount,
+		"total":   len(results),
+		"results": results,
+	}, nil
+}
+
 // ServeHTTP handles /api/demon/compute/ routes.
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/demon/compute"), "/")
@@ -280,12 +360,17 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case rest == "dispatch" && r.Method == http.MethodPost:
 		var req struct {
-			Repo     string            `json:"repo"`
-			Workflow string            `json:"workflow"`
-			Ref      string            `json:"ref"`
-			Task     string            `json:"task"`
-			Command  string            `json:"command"`
-			Inputs   map[string]string `json:"inputs"`
+			Repo        string            `json:"repo"`
+			Account     string            `json:"account"`
+			Workflow    string            `json:"workflow"`
+			Ref         string            `json:"ref"`
+			Task        string            `json:"task"`
+			Command     string            `json:"command"`
+			SourceURL   string            `json:"source_url"`
+			Filename    string            `json:"filename"`
+			DriveDest   string            `json:"drive_dest"`
+			ChunkSizeMB string            `json:"chunk_size_mb"`
+			Inputs      map[string]string `json:"inputs"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "invalid JSON"})
@@ -301,9 +386,35 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if req.Command != "" {
 			inputs["command"] = req.Command
 		}
+		if req.SourceURL != "" {
+			inputs["source_url"] = req.SourceURL
+		}
+		if req.Filename != "" {
+			inputs["filename"] = req.Filename
+		}
+		if req.DriveDest != "" {
+			inputs["drive_dest"] = req.DriveDest
+		}
+		if req.ChunkSizeMB != "" {
+			inputs["chunk_size_mb"] = req.ChunkSizeMB
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		out, err := m.Dispatch(ctx, req.Repo, req.Workflow, req.Ref, inputs)
+		out, err := m.DispatchWithAccount(ctx, req.Repo, req.Account, req.Workflow, req.Ref, inputs)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+
+	case rest == "sync-secrets" && r.Method == http.MethodPost:
+		var req struct {
+			Repo string `json:"repo"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req)
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+		defer cancel()
+		out, err := m.SyncRcloneSecrets(ctx, strings.TrimSpace(req.Repo))
 		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
 			return

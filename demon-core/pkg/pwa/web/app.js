@@ -141,7 +141,17 @@ window.syncRepo = async (id) => {
 window.quickCompute = async (id) => {
   $('computeOut').classList.remove('hidden');
   $('computeOut').textContent = `Dispatching ${id}...`;
-  const res = await api('/api/demon/compute/dispatch', { method: 'POST', body: JSON.stringify({ repo: id, task: $('computeTask').value || 'manual-run' }) });
+  const res = await api('/api/demon/compute/dispatch', {
+    method: 'POST',
+    body: JSON.stringify({
+      repo: id,
+      task: $('computeTask').value || 'manual-run',
+      source_url: $('computeSourceUrl').value.trim(),
+      drive_dest: $('computeDriveDest').value.trim() || 'daily',
+      chunk_size_mb: $('computeChunkMB').value.trim() || '25',
+      command: $('computeCommand').value.trim()
+    })
+  });
   $('computeOut').textContent = JSON.stringify(res, null, 2);
   setTimeout(refreshRepos, 2500);
 };
@@ -179,10 +189,11 @@ async function refreshDrive() {
   ]);
   const d = st.drive_mount || {};
   const l = st.local_disk || {};
+  const modeLabel = st.mode === 'api' ? 'API Mode (Zero VM Egress)' : (d.mounted ? 'Mounted' : 'Not Mounted');
   $('driveStats').innerHTML = `
     <div class="tile">
-      <div class="row between"><strong>5TB Google Drive</strong><span class="pill ${d.mounted ? 'ok' : 'warn'}">${d.mounted ? 'Mounted' : 'Not Mounted'}</span></div>
-      <div class="muted mt">Free: ${fmtBytes(d.free_bytes)} / ${fmtBytes(d.total_bytes)} · Path: ${esc(d.path)}</div>
+      <div class="row between"><strong>5TB Google Drive</strong><span class="pill ${d.mounted ? 'ok' : 'warn'}">${modeLabel}</span></div>
+      <div class="muted mt">Free: ${fmtBytes(d.free_bytes)} / ${fmtBytes(d.total_bytes)} · Remote: ${esc(st.rclone?.remote || d.path)}</div>
     </div>
     <div class="tile mt">
       <div class="row between"><strong>VM-1 Local Boot Disk</strong><span class="pill ok">Local</span></div>
@@ -272,13 +283,29 @@ $('ctxBtn').onclick = async () => {
 
 $('dispatchBtn').onclick = async () => {
   $('computeOut').classList.remove('hidden');
-  $('computeOut').textContent = 'Dispatching GitHub workflow...';
+  $('computeOut').textContent = 'Dispatching Direct-to-Drive GitHub workflow...';
   const res = await api('/api/demon/compute/dispatch', {
     method: 'POST',
-    body: JSON.stringify({ repo: $('computeRepo').value, task: $('computeTask').value || 'manual' })
+    body: JSON.stringify({
+      repo: $('computeRepo').value,
+      account: $('computeAccount').value,
+      task: $('computeTask').value.trim() || 'daily-job',
+      source_url: $('computeSourceUrl').value.trim(),
+      drive_dest: $('computeDriveDest').value.trim() || 'daily',
+      chunk_size_mb: $('computeChunkMB').value.trim() || '25',
+      command: $('computeCommand').value.trim()
+    })
   });
   $('computeOut').textContent = JSON.stringify(res, null, 2);
   setTimeout(refreshRepos, 2500);
+};
+
+$('syncSecretsBtn').onclick = async () => {
+  if (!confirm('Push local rclone.conf (base64) as RCLONE_CONF_B64 secret to all configured repos?')) return;
+  $('computeOut').classList.remove('hidden');
+  $('computeOut').textContent = 'Syncing RCLONE_CONF_B64 to configured repos...';
+  const res = await api('/api/demon/compute/sync-secrets', { method: 'POST', body: '{}' });
+  $('computeOut').textContent = JSON.stringify(res, null, 2);
 };
 
 $('cloneSyncBtn').onclick = async () => {

@@ -193,11 +193,16 @@ func resolveSecret(tokenEnv, account string, fileMap map[string]string) string {
 	if tokenEnv != "" {
 		keys = append(keys, tokenEnv)
 	}
-	switch strings.ToLower(strings.TrimSpace(account)) {
-	case "acct2", "account2":
-		keys = append(keys, "GH_TOKEN_ACCT2")
-	default:
+	acct := strings.ToLower(strings.TrimSpace(account))
+	switch {
+	case acct == "" || acct == "acct1" || acct == "account1":
 		keys = append(keys, "GH_TOKEN_ACCT1")
+	case strings.HasPrefix(acct, "acct"):
+		keys = append(keys, "GH_TOKEN_ACCT"+strings.TrimPrefix(acct, "acct"))
+	case strings.HasPrefix(acct, "account"):
+		keys = append(keys, "GH_TOKEN_ACCT"+strings.TrimPrefix(acct, "account"))
+	default:
+		keys = append(keys, "GH_TOKEN_"+strings.ToUpper(acct), "GH_TOKEN_ACCT1")
 	}
 	keys = append(keys, "GH_TOKEN", "GITHUB_TOKEN")
 

@@ -1,38 +1,133 @@
-# Copy this file to `.github/workflows/demon-compute-worker.yml` inside your 19 worker repositories
-# so DEAMON can offload heavy jobs from the 1GB Oracle VMs onto GitHub Actions (16GB RAM runners).
-name: DEAMON Compute Worker
+# Sync this workflow to `.github/workflows/demon-compute-worker.yml` inside your 19 worker repositories
+# across Account 1, Account 2, and Account 3, and set Encrypted Secret `RCLONE_CONF_B64` in each repo.
+# Zero data touches the GCP e2-micro VM: outputs upload directly from GitHub Actions to 5TB Google Drive.
+name: DEAMON Direct-to-Drive Worker
 
 on:
   workflow_dispatch:
     inputs:
       task:
-        description: Task label or mission identifier
+        description: Job label or folder tag (e.g. daily-video-batch)
         required: false
         default: worker-job
-      command:
-        description: Shell command or script to execute in this worker repo
+      source_url:
+        description: Optional direct URL to download/stream straight into Google Drive via rclone copyurl
         required: false
-        default: echo "DEAMON worker ready on $(uname -a)"
+        default: ""
+      filename:
+        description: Optional target filename when source_url is provided
+        required: false
+        default: ""
+      drive_dest:
+        description: Target folder inside gdrive:DEAMON (e.g. daily or videos/batch-1)
+        required: false
+        default: daily
+      chunk_size_mb:
+        description: Split/chunk size in MB (20-30 MB keeps disk tiny and uploads resilient)
+        required: false
+        default: "25"
+      command:
+        description: Custom shell command or script; leave files in $DEMON_WORK_DIR for auto-upload to Drive
+        required: false
+        default: ""
 
 jobs:
-  compute:
+  compute-and-upload:
     runs-on: ubuntu-latest
+    env:
+      DEMON_TASK: ${{ inputs.task }}
+      DEMON_SOURCE_URL: ${{ inputs.source_url }}
+      DEMON_FILENAME: ${{ inputs.filename }}
+      DEMON_DRIVE_DEST: ${{ inputs.drive_dest }}
+      DEMON_CHUNK_MB: ${{ inputs.chunk_size_mb }}
+      DEMON_DRIVE_REMOTE: gdrive:DEAMON
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Execute DEAMON Compute Task
+      - name: Install rclone & Configure Drive Credentials
         env:
-          DEMON_TASK: ${{ inputs.task }}
+          RCLONE_CONF_B64: ${{ secrets.RCLONE_CONF_B64 }}
         run: |
-          mkdir -p demon_output
-          echo "Task: $DEMON_TASK" | tee demon_output/run.log
-          bash -e -c "${{ inputs.command }}" | tee -a demon_output/run.log
+          if ! command -v rclone >/dev/null 2>&1; then
+            curl -fsSL https://rclone.org/install.sh | sudo bash
+          fi
+          mkdir -p "$RUNNER_TEMP/rclone"
+          if [ -n "$RCLONE_CONF_B64" ]; then
+            printf '%s' "$RCLONE_CONF_B64" | base64 -d > "$RUNNER_TEMP/rclone/rclone.conf"
+            chmod 600 "$RUNNER_TEMP/rclone/rclone.conf"
+            echo "RCLONE_CONFIG=$RUNNER_TEMP/rclone/rclone.conf" >> "$GITHUB_ENV"
+            echo "HAS_RCLONE=1" >> "$GITHUB_ENV"
+          else
+            echo "HAS_RCLONE=0" >> "$GITHUB_ENV"
+            echo "Notice: RCLONE_CONF_B64 secret not set; outputs stay in tiny log artifact only."
+          fi
 
-      - name: Upload Output Artifacts
+      - name: Execute Chunked / Direct-to-Drive Pipeline
+        run: |
+          set -euo pipefail
+          WORK_DIR="$RUNNER_TEMP/demon_work"
+          mkdir -p "$WORK_DIR"
+          export DEMON_WORK_DIR="$WORK_DIR"
+          LOG_FILE="$RUNNER_TEMP/demon-run.log"
+
+          DAY_STAMP="$(date -u +%Y-%m-%d)"
+          CLEAN_DEST="${DEMON_DRIVE_DEST#/}"
+          CLEAN_DEST="${CLEAN_DEST%/}"
+          [ -z "$CLEAN_DEST" ] && CLEAN_DEST="daily"
+          REMOTE_TARGET="${DEMON_DRIVE_REMOTE}/${CLEAN_DEST}/${DAY_STAMP}"
+
+          echo "[DEAMON Worker] task=$DEMON_TASK dest=$REMOTE_TARGET chunk=${DEMON_CHUNK_MB}MB" | tee "$LOG_FILE"
+
+          if [ -n "${DEMON_COMMAND_OVERRIDE:-}" ]; then
+            bash -e -c "$DEMON_COMMAND_OVERRIDE" 2>&1 | tee -a "$LOG_FILE"
+          elif [ -n "${{ inputs.command }}" ]; then
+            bash -e -c "${{ inputs.command }}" 2>&1 | tee -a "$LOG_FILE"
+          elif [ -n "$DEMON_SOURCE_URL" ] && [ "${HAS_RCLONE:-0}" = "1" ]; then
+            echo "[DEAMON Worker] Streaming URL directly to $REMOTE_TARGET via rclone copyurl..." | tee -a "$LOG_FILE"
+            if [ -n "$DEMON_FILENAME" ]; then
+              rclone copyurl "$DEMON_SOURCE_URL" "${REMOTE_TARGET}/${DEMON_FILENAME}" \
+                --drive-chunk-size 64M --tpslimit 8 --drive-stop-on-upload-limit -v 2>&1 | tee -a "$LOG_FILE"
+            else
+              rclone copyurl "$DEMON_SOURCE_URL" "${REMOTE_TARGET}/" --auto-filename \
+                --drive-chunk-size 64M --tpslimit 8 --drive-stop-on-upload-limit -v 2>&1 | tee -a "$LOG_FILE"
+            fi
+          else
+            echo "Worker ready on $(uname -a)" | tee -a "$LOG_FILE"
+          fi
+
+          # Split oversized files into 20-30MB chunks if requested before uploading, keeping runner SSD clean
+          if [ "${HAS_RCLONE:-0}" = "1" ] && [ -n "$(ls -A "$WORK_DIR" 2>/dev/null || true)" ]; then
+            CHUNK_BYTES=$(( ${DEMON_CHUNK_MB:-25} * 1024 * 1024 ))
+            if [ "$CHUNK_BYTES" -gt 0 ]; then
+              find "$WORK_DIR" -maxdepth 2 -type f -size "+${DEMON_CHUNK_MB:-25}M" | while read -r bigfile; do
+                echo "[DEAMON Worker] Splitting $(basename "$bigfile") into ${DEMON_CHUNK_MB}MB chunks..." | tee -a "$LOG_FILE"
+                split -b "${DEMON_CHUNK_MB:-25}M" -d -a 3 "$bigfile" "${bigfile}.part-"
+                rm -f "$bigfile"
+              done
+            fi
+            echo "[DEAMON Worker] Moving outputs straight to $REMOTE_TARGET..." | tee -a "$LOG_FILE"
+            rclone move "$WORK_DIR" "$REMOTE_TARGET" \
+              --delete-empty-src-dirs \
+              --transfers 4 \
+              --drive-chunk-size 64M \
+              --tpslimit 8 \
+              --drive-stop-on-upload-limit \
+              -v 2>&1 | tee -a "$LOG_FILE"
+          fi
+
+          if [ "${HAS_RCLONE:-0}" = "1" ]; then
+            rclone copyto "$LOG_FILE" "${REMOTE_TARGET}/_logs/${DEMON_TASK}-${{ github.run_id }}.log" --tpslimit 8 || true
+          fi
+
+      - name: Cleanup Sensitive Credentials
         if: always()
+        run: rm -rf "$RUNNER_TEMP/rclone" "$RUNNER_TEMP/demon_work"
+
+      - name: Fallback Log Artifact (Only when RCLONE_CONF_B64 is missing)
+        if: always() && env.HAS_RCLONE != '1'
         uses: actions/upload-artifact@v4
         with:
-          name: demon-output-${{ github.run_id }}
-          path: demon_output/
-          retention-days: 14
+          name: demon-log-${{ github.run_id }}
+          path: ${{ runner.temp }}/demon-run.log
+          retention-days: 7

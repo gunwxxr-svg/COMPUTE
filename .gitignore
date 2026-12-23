@@ -25,3 +25,5 @@ rclone.conf
 .gemini/
 .claude/
 logs/
+.ide/
+

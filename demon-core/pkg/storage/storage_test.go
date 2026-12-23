@@ -39,3 +39,40 @@ func TestBackupAndListFiles(t *testing.T) {
 		t.Fatal("expected path traversal rejection")
 	}
 }
+
+func TestRcloneRemoteAndAPIMode(t *testing.T) {
+	home := t.TempDir()
+	m := NewManager(home)
+
+	t.Setenv("DEMON_RCLONE_REMOTE", "")
+	root, base := m.rcloneRemote()
+	if root != "gdrive:" || base != "gdrive:DEAMON" {
+		t.Fatalf("unexpected default remote: root=%q base=%q", root, base)
+	}
+
+	t.Setenv("DEMON_RCLONE_REMOTE", "customdrive:Archive/2026///")
+	root, base = m.rcloneRemote()
+	if root != "customdrive:" || base != "customdrive:Archive/2026" {
+		t.Fatalf("unexpected custom remote: root=%q base=%q", root, base)
+	}
+
+	t.Setenv("DEMON_DRIVE_MODE", "api")
+	if !m.apiMode(DiskStat{Mounted: false}) {
+		t.Fatal("expected apiMode true when DEMON_DRIVE_MODE=api")
+	}
+
+	t.Setenv("DEMON_DRIVE_MODE", "API")
+	if !m.apiMode(DiskStat{Mounted: true}) {
+		t.Fatal("expected DEMON_DRIVE_MODE=API to force apiMode true")
+	}
+
+	t.Setenv("DEMON_DRIVE_MODE", "")
+	m.MountPoint = filepath.Join(home, "custom-mount")
+	if m.apiMode(DiskStat{Mounted: false}) {
+		t.Fatal("expected apiMode false for non-default mount point without DEMON_DRIVE_MODE=api")
+	}
+	if m.apiMode(DiskStat{Mounted: true}) {
+		t.Fatal("expected apiMode false when FUSE drive is mounted")
+	}
+}
+

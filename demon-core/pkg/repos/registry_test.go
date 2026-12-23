@@ -73,4 +73,9 @@ func TestLoadAndUpsertRepos(t *testing.T) {
 	if len(updated) != 2 || updated[1].OwnerRepo != "gunwxxr-svg/worker-two" || !updated[1].Configured {
 		t.Fatalf("upsert failed: %+v", updated[1])
 	}
+
+	t.Setenv("GH_TOKEN_ACCT3", "ghp_acct3_secret")
+	if got := m.ResolveToken(RepoEntry{Account: "acct3"}); got != "ghp_acct3_secret" {
+		t.Fatalf("acct3 token mismatch: got %q", got)
+	}
 }

@@ -160,65 +160,65 @@ repos:
   - id: repo-15
     name: worker-15
     url: https://github.com/OWNER/REPO_15
-    account: acct2
+    account: acct3
     branch: main
     role: compute-worker
     compute_enabled: true
     workflow: demon-compute-worker.yml
-    token_env: GH_TOKEN_ACCT2
-    mission: Configure repo-15 link (Account 2) and task mission.
+    token_env: GH_TOKEN_ACCT3
+    mission: Configure repo-15 link (Account 3) and chunked Drive task mission.
 
   - id: repo-16
     name: worker-16
     url: https://github.com/OWNER/REPO_16
-    account: acct2
+    account: acct3
     branch: main
     role: compute-worker
     compute_enabled: true
     workflow: demon-compute-worker.yml
-    token_env: GH_TOKEN_ACCT2
-    mission: Configure repo-16 link (Account 2) and task mission.
+    token_env: GH_TOKEN_ACCT3
+    mission: Configure repo-16 link (Account 3) and chunked Drive task mission.
 
   - id: repo-17
     name: worker-17
     url: https://github.com/OWNER/REPO_17
-    account: acct2
+    account: acct3
     branch: main
     role: compute-worker
     compute_enabled: true
     workflow: demon-compute-worker.yml
-    token_env: GH_TOKEN_ACCT2
-    mission: Configure repo-17 link (Account 2) and task mission.
+    token_env: GH_TOKEN_ACCT3
+    mission: Configure repo-17 link (Account 3) and chunked Drive task mission.
 
   - id: repo-18
     name: worker-18
     url: https://github.com/OWNER/REPO_18
-    account: acct2
+    account: acct3
     branch: main
     role: compute-worker
     compute_enabled: true
     workflow: demon-compute-worker.yml
-    token_env: GH_TOKEN_ACCT2
-    mission: Configure repo-18 link (Account 2) and task mission.
+    token_env: GH_TOKEN_ACCT3
+    mission: Configure repo-18 link (Account 3) and chunked Drive task mission.
 
   - id: repo-19
     name: worker-19
     url: https://github.com/OWNER/REPO_19
-    account: acct2
+    account: acct3
     branch: main
     role: compute-worker
     compute_enabled: true
     workflow: demon-compute-worker.yml
-    token_env: GH_TOKEN_ACCT2
-    mission: Configure repo-19 link (Account 2) and task mission.
+    token_env: GH_TOKEN_ACCT3
+    mission: Configure repo-19 link (Account 3) and chunked Drive task mission.
 
   - id: repo-20
     name: worker-20
     url: https://github.com/OWNER/REPO_20
-    account: acct2
+    account: acct3
     branch: main
     role: compute-worker
     compute_enabled: true
     workflow: demon-compute-worker.yml
-    token_env: GH_TOKEN_ACCT2
-    mission: Configure repo-20 link (Account 2) and task mission.
+    token_env: GH_TOKEN_ACCT3
+    mission: Configure repo-20 link (Account 3) and chunked Drive task mission.

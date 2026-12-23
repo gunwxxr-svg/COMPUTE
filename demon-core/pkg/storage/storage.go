@@ -73,40 +73,79 @@ func statFS(path string) DiskStat {
 	return st
 }
 
+func (m *Manager) rcloneRemote() (remoteRoot, remoteBase string) {
+	raw := strings.TrimSpace(os.Getenv("DEMON_RCLONE_REMOTE"))
+	if raw == "" {
+		raw = "gdrive:DEAMON"
+	}
+	if !strings.Contains(raw, ":") {
+		raw += ":"
+	}
+	colon := strings.Index(raw, ":")
+	remoteRoot = raw[:colon+1]
+	remoteBase = strings.TrimRight(raw, "/")
+	return remoteRoot, remoteBase
+}
+
+func (m *Manager) apiMode(drive DiskStat) bool {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("DEMON_DRIVE_MODE")), "api") {
+		return true
+	}
+	if drive.Mounted {
+		return false
+	}
+	if m.MountPoint != "/mnt/demon-drive" {
+		return false
+	}
+	_, err := exec.LookPath("rclone")
+	return err == nil
+}
+
 // RcloneAbout queries `rclone about <remote>: --json` if configured.
 func (m *Manager) RcloneAbout(ctx context.Context) map[string]any {
-	remote := strings.TrimSpace(os.Getenv("DEMON_RCLONE_REMOTE"))
-	if remote == "" {
-		remote = "gdrive:"
-	}
-	if !strings.HasSuffix(remote, ":") && !strings.Contains(remote, ":") {
-		remote += ":"
-	}
+	remoteRoot, remoteBase := m.rcloneRemote()
 	bin, err := exec.LookPath("rclone")
 	if err != nil {
 		return map[string]any{"installed": false}
 	}
-	cmd := exec.CommandContext(ctx, bin, "about", remote, "--json")
+	cmd := exec.CommandContext(ctx, bin, "about", remoteRoot, "--json")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		return map[string]any{"installed": true, "remote": remote, "connected": false, "error": err.Error()}
+		return map[string]any{"installed": true, "remote": remoteBase, "connected": false, "error": err.Error()}
 	}
 	var parsed map[string]any
 	if json.Unmarshal(out.Bytes(), &parsed) != nil {
-		return map[string]any{"installed": true, "remote": remote, "connected": false}
+		return map[string]any{"installed": true, "remote": remoteBase, "connected": false}
 	}
 	parsed["installed"] = true
-	parsed["remote"] = remote
+	parsed["remote"] = remoteBase
 	parsed["connected"] = true
 	return parsed
 }
 
-// Status returns local VM disk + 5TB Google Drive mount status.
+// Status returns local VM disk + 5TB Google Drive status (FUSE mount or API mode).
 func (m *Manager) Status(ctx context.Context) map[string]any {
 	local := statFS(m.HomeDir)
 	drive := statFS(m.MountPoint)
-	folders := []string{"memory", "artifacts", "repos-cache", "workspace", "backups"}
+	rcloneInfo := m.RcloneAbout(ctx)
+	mode := "mount"
+	if m.apiMode(drive) {
+		mode = "api"
+		if connected, _ := rcloneInfo["connected"].(bool); connected {
+			drive.Mounted = true
+			if tot, ok := rcloneInfo["total"].(float64); ok && tot > 0 {
+				drive.TotalBytes = uint64(tot)
+			}
+			if free, ok := rcloneInfo["free"].(float64); ok && free >= 0 {
+				drive.FreeBytes = uint64(free)
+			}
+			if used, ok := rcloneInfo["used"].(float64); ok && used >= 0 {
+				drive.UsedBytes = uint64(used)
+			}
+		}
+	}
+	folders := []string{"memory", "artifacts", "repos-cache", "workspace", "backups", "daily"}
 	readyFolders := map[string]bool{}
 	for _, f := range folders {
 		if fi, err := os.Stat(filepath.Join(m.MountPoint, f)); err == nil && fi.IsDir() {
@@ -115,16 +154,17 @@ func (m *Manager) Status(ctx context.Context) map[string]any {
 	}
 	return map[string]any{
 		"success":     true,
+		"mode":        mode,
 		"local_disk":  local,
 		"drive_mount": drive,
 		"folders":     readyFolders,
-		"rclone":      m.RcloneAbout(ctx),
+		"rclone":      rcloneInfo,
 	}
 }
 
 // EnsureFolders creates DEAMON's standard directories on the mounted Google Drive.
 func (m *Manager) EnsureFolders() error {
-	for _, f := range []string{"memory", "artifacts", "repos-cache", "workspace", "backups"} {
+	for _, f := range []string{"memory", "artifacts", "repos-cache", "workspace", "backups", "daily"} {
 		if err := os.MkdirAll(filepath.Join(m.MountPoint, f), 0o755); err != nil {
 			return err
 		}
@@ -132,21 +172,54 @@ func (m *Manager) EnsureFolders() error {
 	return nil
 }
 
-// BackupState snapshots agent credentials, memory, and repos registry into /mnt/demon-drive/backups/.
+// BackupState snapshots agent credentials, memory, and repos registry into Drive (mount or direct rclone API).
 func (m *Manager) BackupState() (string, int, error) {
-	if err := m.EnsureFolders(); err != nil {
-		return "", 0, err
-	}
 	stamp := time.Now().UTC().Format("20060102-150405")
-	destRoot := filepath.Join(m.MountPoint, "backups", "state-"+stamp)
-	if err := os.MkdirAll(destRoot, 0o700); err != nil {
-		return "", 0, err
-	}
 	targets := []string{
 		filepath.Join(m.HomeDir, ".gemini", "jetski-standalone-oauth-token"),
 		filepath.Join(m.HomeDir, ".gemini", "demon-accounts"),
 		filepath.Join(m.HomeDir, ".demon"),
 		filepath.Join(m.HomeDir, "COMPUTE", "repos", "repos.yaml"),
+	}
+
+	if m.apiMode(statFS(m.MountPoint)) {
+		bin, err := exec.LookPath("rclone")
+		if err != nil {
+			return "", 0, fmt.Errorf("rclone not installed")
+		}
+		stageDir, err := os.MkdirTemp("", "demon-backup-*")
+		if err != nil {
+			return "", 0, err
+		}
+		defer os.RemoveAll(stageDir)
+		copied := 0
+		for _, src := range targets {
+			rel, err := filepath.Rel(m.HomeDir, src)
+			if err != nil || strings.HasPrefix(rel, "..") {
+				rel = filepath.Base(src)
+			}
+			n, err := copyPath(src, filepath.Join(stageDir, rel))
+			if err == nil {
+				copied += n
+			}
+		}
+		_, remoteBase := m.rcloneRemote()
+		destRemote := strings.TrimRight(remoteBase, "/") + "/backups/state-" + stamp
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, bin, "copy", stageDir, destRemote, "--tpslimit", "8").CombinedOutput()
+		if err != nil {
+			return "", 0, fmt.Errorf("rclone backup failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return destRemote, copied, nil
+	}
+
+	if err := m.EnsureFolders(); err != nil {
+		return "", 0, err
+	}
+	destRoot := filepath.Join(m.MountPoint, "backups", "state-"+stamp)
+	if err := os.MkdirAll(destRoot, 0o700); err != nil {
+		return "", 0, err
 	}
 	copied := 0
 	for _, src := range targets {
@@ -207,7 +280,7 @@ func copyPath(src, dst string) (int, error) {
 	return 1, nil
 }
 
-// ListFiles lists directory contents safely inside MountPoint.
+// ListFiles lists directory contents safely inside MountPoint or via lightweight rclone lsjson in API mode.
 func (m *Manager) ListFiles(sub string) ([]map[string]any, error) {
 	cleanSub := filepath.Clean("/" + strings.TrimSpace(sub))
 	target := filepath.Join(m.MountPoint, cleanSub)
@@ -215,6 +288,11 @@ func (m *Manager) ListFiles(sub string) ([]map[string]any, error) {
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return nil, fmt.Errorf("invalid path outside drive mount")
 	}
+
+	if m.apiMode(statFS(m.MountPoint)) {
+		return m.listViaRclone(strings.TrimPrefix(filepath.ToSlash(cleanSub), "/"))
+	}
+
 	entries, err := os.ReadDir(target)
 	if err != nil {
 		return nil, err
@@ -232,6 +310,49 @@ func (m *Manager) ListFiles(sub string) ([]map[string]any, error) {
 			"modified": info.ModTime().UTC().Format(time.RFC3339),
 		})
 	}
+	sortFiles(list)
+	return list, nil
+}
+
+func (m *Manager) listViaRclone(relPath string) ([]map[string]any, error) {
+	bin, err := exec.LookPath("rclone")
+	if err != nil {
+		return nil, fmt.Errorf("rclone not installed")
+	}
+	_, remoteBase := m.rcloneRemote()
+	target := remoteBase
+	if relPath != "" && relPath != "." {
+		target = strings.TrimRight(remoteBase, "/") + "/" + strings.TrimLeft(relPath, "/")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "lsjson", target).Output()
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		Name    string `json:"Name"`
+		Size    int64  `json:"Size"`
+		ModTime string `json:"ModTime"`
+		IsDir   bool   `json:"IsDir"`
+	}
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return nil, err
+	}
+	list := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		list = append(list, map[string]any{
+			"name":     item.Name,
+			"is_dir":   item.IsDir,
+			"size":     item.Size,
+			"modified": item.ModTime,
+		})
+	}
+	sortFiles(list)
+	return list, nil
+}
+
+func sortFiles(list []map[string]any) {
 	sort.Slice(list, func(i, j int) bool {
 		di, _ := list[i]["is_dir"].(bool)
 		dj, _ := list[j]["is_dir"].(bool)
@@ -240,7 +361,6 @@ func (m *Manager) ListFiles(sub string) ([]map[string]any, error) {
 		}
 		return strings.ToLower(fmt.Sprint(list[i]["name"])) < strings.ToLower(fmt.Sprint(list[j]["name"]))
 	})
-	return list, nil
 }
 
 // ServeHTTP handles /api/demon/storage/ routes.

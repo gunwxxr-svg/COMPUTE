@@ -76,13 +76,26 @@
     <section id="tab-repos" class="tab-panel hidden">
       <div class="card">
         <div class="row between">
-          <h3>Cloud Compute Dispatcher (GitHub Actions)</h3>
+          <h3>Direct-to-Drive Compute (GitHub Workers)</h3>
           <span id="repoSummary" class="pill">0 / 20</span>
         </div>
         <div class="row mt">
-          <select id="computeRepo"><option value="auto">Auto-Pick Available Worker Repo</option></select>
-          <input id="computeTask" placeholder="Task / workflow input (e.g. build, scrape, test-suite)">
-          <button id="dispatchBtn">Dispatch Compute</button>
+          <select id="computeRepo"><option value="auto">Auto Round-Robin Worker</option></select>
+          <select id="computeAccount">
+            <option value="">Any Account (acct1/2/3)</option>
+            <option value="acct1">acct1</option>
+            <option value="acct2">acct2</option>
+            <option value="acct3">acct3</option>
+          </select>
+          <input id="computeTask" placeholder="Job label (e.g. daily-video-batch)">
+          <input id="computeSourceUrl" placeholder="Direct URL (optional: streams straight to Drive via rclone)">
+          <div class="row" style="width:100%">
+            <input id="computeDriveDest" value="daily" placeholder="Drive folder (e.g. daily)" style="flex:2">
+            <input id="computeChunkMB" value="25" type="number" min="5" max="500" placeholder="Chunk MB" style="flex:1">
+          </div>
+          <textarea id="computeCommand" placeholder="Optional custom worker shell script (save outputs in $DEMON_WORK_DIR; auto-split & moved to Drive)"></textarea>
+          <button id="dispatchBtn">Dispatch Direct-to-Drive</button>
+          <button id="syncSecretsBtn" class="sec sm">Push Rclone Secret to All Repos</button>
         </div>
         <pre id="computeOut" class="hidden"></pre>
       </div>
