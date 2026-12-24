@@ -254,6 +254,9 @@ func copyPath(src, dst string) (int, error) {
 		}
 		total := 0
 		for _, e := range entries {
+			if e.Name() == "sandboxes" || e.Name() == "staging" {
+				continue
+			}
 			n, err := copyPath(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name()))
 			if err == nil {
 				total += n

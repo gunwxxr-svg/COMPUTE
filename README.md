@@ -1,13 +1,13 @@
 # DEAMON (Demon Agent)
 
-**Autonomous 24/7 Super-Agent by X** — built for **Google Cloud Always Free (`e2-micro` 1 GB RAM VM)** (or Oracle Always Free VMs), **20 GitHub repositories across 2–3 accounts (`acct1`, `acct2`, `acct3`)** for cloud compute, **5 TB Google Drive** Direct-to-Drive chunked storage via `rclone`, and an embedded **< 200 KB Mobile PWA** for direct control of the Main Agent and every Subagent (`agy`, `claude`, `codex`, `opencode`, `dsh`, `shell`).
+**Autonomous 24/7 Super-Agent by X** — built for **Google Cloud Always Free (`e2-micro` 1 GB RAM VM)** (or Oracle Always Free VMs), **5–10+ Pooled Agent Accounts with Auto-Failover**, **20 GitHub repositories across 2–3 accounts (`acct1`, `acct2`, `acct3`)**, **5 TB Google Drive** storage via `rclone`, and an embedded **< 200 KB Mobile PWA** with real-time streaming logs.
 
 ## Highlights
-- **Zero Android / Termux Bloat:** Stripped down strictly to a high-efficiency Linux `amd64` server + embedded PWA (< 35 KB).
-- **GCP `e2-micro` Zero-Egress Control Brain (`DEMON_DRIVE_MODE=api`):** Compiles in GitHub Actions, runs 24/7 on **1x GCP Always Free `e2-micro`** (`4 GB` swap + `30 GB pd-standard`, Cloudflare Tunnel HTTPS), and keeps **0 bytes** of bulk downloads/uploads flowing through the VM (preserving GCP's 1 GB/month free egress limit).
-- **20-Repo Direct-to-Drive Chunked Workers:** Dispatches round-robin across `acct1`–`acct3`, splits large outputs/videos into **20–30 MB chunks** inside GitHub Actions runners, and uploads directly into `gdrive:DEAMON` using encrypted `RCLONE_CONF_B64` pushed via [`scripts/sync_workers.sh`](scripts/sync_workers.sh) or the PWA button.
-- **Seamless Headless AGY Login:** Supports direct `~/.gemini/jetski-standalone-oauth-token` JSON import (`POST /api/agy/accounts/import`), multi-account switching, and Mobile PWA Google OAuth callback forwarding.
-- **5 TB Google Drive Layer:** On GCP `e2-micro`, DEAMON queries and backs up tiny state via `rclone` API/CLI on demand; optional `/mnt/demon-drive` VFS FUSE mounting and VM-2 (`demon-clone`) self-upgrade staging remain supported for Oracle 2-VM deployments.
+- **Selectable Main Boss (`opencode`, `agy`, `claude`, `codex`, `dsh`, `shell`):** Choose your Super-Agent Boss directly from Mobile PWA or `demon --ctl boss <agent>`. Main Boss orchestrates parallel subagents (`POST /api/demon/tasks/batch`), manages cloud compute, schedules 24/7 jobs, and self-upgrades.
+- **Unified Multi-Account Quota Pool & Auto-Failover:** Pool **5–10+ accounts** across `opencode`, `agy` (Google), `claude`, `codex`, `dsh`, and `github`. Each account runs in an isolated sandbox `$HOME` (`~/.demon/sandboxes/`) so parallel subagents never collide; on any `429` / quota limit, DEAMON cools down the exhausted account, switches to the next healthy one, and retries automatically.
+- **Live Streaming Logs & 24/7 Scheduler:** Real-time SSE log console (`/api/demon/logs/stream` + `journalctl`) and persistent recurring scheduler (`~/.demon/schedules.json`) running continuously under `systemd`.
+- **GCP `e2-micro` Zero-Egress Brain + Unrestricted Cloud Workers:** Compiles in GitHub Actions, keeps **0 bytes** of bulk traffic on VM-1 (`DEMON_DRIVE_MODE=api`), and runs any general cloud automation/download (`chunk_size_mb=0` = no split/limit by default; optional splitting when desired) straight to `gdrive:DEAMON` via `RCLONE_CONF_B64`.
+- **Full Self-Control (`$DEMON_BIN --ctl`):** Every spawned agent inherits `$DEMON_BIN`, `$DEMON_API_URL`, and `$DEMON_TOKEN` plus `~/.demon/DEMON_SYSTEM.md` so DEAMON has full control over its architecture, pool, repos, workers, Drive, schedules, and self-upgrades.
 
 ## Quick Start
 - **Google Cloud Always Free (`e2-micro` Zero-Billing-Trap + Direct-to-Drive Setup):** [`infra/GCP_E2_GUIDE.md`](infra/GCP_E2_GUIDE.md)

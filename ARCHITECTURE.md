@@ -6,78 +6,65 @@ Secondary / Optional Runtime: **2x Oracle Cloud Always Free AMD Micro VMs (`VM.S
 
 ---
 
-## 1. System Topology (Zero-VM-Egress Direct-to-Drive)
+## 1. System Topology (Super-Agent Boss + Pooled Failover + Cloud Workers)
 
 ```text
-  [X's Phone: <200 KB Mobile PWA]
+  [X's Phone: <200 KB Mobile PWA (6 Tabs + Live SSE Stream)]
          │  HTTPS via Cloudflare Tunnel (No public port 1234 exposed)
          ▼
 ┌──────────────────────────────────────────────────────────────────────┐
 │ GCP e2-micro / VM-1: demon-prod (24/7 Control Brain — 1 GB + 4 GB Sw)│
-│ • systemd: demon.service (DEMON_NODE_ROLE=gcp-e2-brain, auto-restart)│
-│ • Mobile PWA server (/app/) — < 35 KB embedded + hot override        │
-│ • Main Agent & Subagent Orchestrator (agy, claude, codex, opencode)  │
-│ • 20-Repo + 3-Account Registry (repos/repos.yaml, acct1..acct3)      │
-│ • Atomic Round-Robin Compute Dispatcher (/api/demon/compute/*)       │
-│ • Storage API Mode (DEMON_DRIVE_MODE=api — 0 bytes FUSE traffic)     │
+│ • systemd: demon.service (Restart=always, RestartSec=4s)             │
+│ • Selectable Main Boss (opencode | agy | claude | codex | dsh)       │
+│ • Parallel Subagents w/ Isolated $HOME Sandboxes & Auto-Failover     │
+│ • Unified Quota Pool (5–10+ accounts across all providers)           │
+│ • 24/7 Autonomous Scheduler (~/.demon/schedules.json)                │
+│ • Real-Time SSE Log Console (/api/demon/logs/stream + journald)      │
+│ • $DEMON_BIN --ctl CLI + Full Local API Control for DEAMON itself    │
 └──────────────────────────┬───────────────────────────────────────────┘
-                           │ Dispatches tiny workflow_dispatch JSON (~1 KB)
+                           │ Dispatches general or Direct-to-Drive jobs
                            ▼
 ┌──────────────────────────────────────────────────────────────────────┐
 │ Cloud Compute Layer (GitHub Actions: 2–3 Accounts, 20 Repositories) │
 │ • `demon-compute-worker.yml` runs off-VM with 16 GB RAM runners      │
-│ • Downloads/builds output -> splits into 20–30 MB chunks (`split`)   │
-│ • Uploads each chunk directly via `rclone move` (RCLONE_CONF_B64)    │
-│ • Deletes each chunk immediately (stays well inside 14 GB runner disk│
+│ • Default chunk_size_mb=0 (no artificial limit; optional split >0)   │
+│ • Uploads outputs straight to `gdrive:DEAMON` via `RCLONE_CONF_B64`  │
 └──────────────────────────┬───────────────────────────────────────────┘
-                           │ 0 bytes through GCP VM! (saves 1 GB egress)
+                           │ 0 bytes bulk traffic through GCP VM!
                            ▼
 ┌──────────────────────────────────────────────────────────────────────┐
 │ Storage Layer: 5 TB Google Drive (`gdrive:DEAMON`)                   │
 │ • Custom Google Cloud OAuth Client ID (`In Production` = non-expiring│
-│ • Receives chunked outputs, tiny agent logs, and state backups       │
+│ • Stores outputs, backups (including account_pool & schedules), logs │
 └──────────────────────────────────────────────────────────────────────┘
-
-  [Optional Oracle / Secondary VM-2: demon-clone (when VM2_HOST is set)]
-   └─ Stages branch `Deamon` upgrades & `/api/health` canary checks
-      before atomically swapping VM-1 `/opt/demon/demon` (with `.prev`).
 ```
 
 ## 2. Directory Layout
 
 | Path | Purpose |
 |---|---|
-| `demon-core/` | Rebranded Go daemon, agent supervisors, 20-repo registry, round-robin compute dispatcher, optional 2-VM cluster controller, API-mode & FUSE 5 TB Drive storage manager, orchestrator, and embedded PWA |
-| `mobile-pwa/` | Documentation & live hot-override guide for the `< 200 KB` Mobile PWA (`demon-core/pkg/pwa/web/`) |
+| `demon-core/` | Rebranded Go daemon, Super-Agent Boss orchestrator, `pkg/pool` (5–10+ account failover & `$HOME` sandboxes), `pkg/logs` (live SSE bus), `pkg/demonctl` (`--ctl` CLI), 20-repo compute dispatcher, cluster controller, 5 TB Drive storage manager, and `< 200 KB` Mobile PWA |
+| `mobile-pwa/` | Documentation & live hot-override guide for the Mobile PWA (`demon-core/pkg/pwa/web/`) |
 | `repos/` | 20-repository & 2–3 GitHub-account registry (`repos.yaml`, `accounts.example.yaml`, `secrets.example.env`) |
 | `scripts/` | Multi-repo fleet automation (`sync_workers.sh`) to push `RCLONE_CONF_B64` & worker workflows |
 | `infra/` | GCP Always Free (`GCP_E2_GUIDE.md`), Oracle 2-VM (`ORACLE_2VM_GUIDE.md`), `setup-vm.sh`, `systemd` units, and Cloudflare Tunnel config |
-| `.github/workflows/` | Cloud compilation (`build-demon.yml`) and Direct-to-Drive chunked worker (`demon-compute-worker.yml`) |
+| `.github/workflows/` | Cloud compilation & tests (`build-demon.yml`) and general/Direct-to-Drive worker (`demon-compute-worker.yml`) |
 | `LICENSE` | Combined license: exclusive ownership & private-use declaration by X + upstream GPL-3.0 compliance |
 
 ## 3. Core API Surface (Protected by `X-Demon-Token` / `Bearer` / Framed Header)
 
 | Endpoint | Function |
 |---|---|
-| `GET /app/` | Serves the `< 200 KB` installable Mobile PWA (public GET shell; API calls require token) |
-| `GET /api/demon/agents` | Lists Main Agent and all subagents (`agy`, `claude`, `codex`, `opencode`, `dsh`, `shell`) |
-| `GET/POST /api/demon/tasks` | Lists or launches tasks on Main Agent or any specific Subagent |
-| `POST /api/demon/tasks/abort` | Aborts a running task |
-| `GET /api/demon/repos` | Lists all 20 repositories, account mapping (`acct1`..`acct3`), token presence, and missions |
-| `POST /api/demon/repos/upsert` | Adds or updates a repository entry in `repos/repos.yaml` |
-| `POST /api/demon/repos/sync` | Clones or pulls a repo via ephemeral `GIT_ASKPASS` |
-| `POST /api/demon/compute/dispatch` | Triggers `workflow_dispatch` (`source_url`, `drive_dest`, `chunk_size_mb`, `command`, `account`/`auto` round-robin) |
-| `POST /api/demon/compute/sync-secrets` | Pushes base64 `RCLONE_CONF_B64` secret to all enabled worker repositories via GitHub API |
-| `GET /api/demon/compute/runs` | Polls recent GitHub Actions runs across configured repos |
-| `POST /api/demon/compute/collect` | Downloads tiny logs/artifacts when explicitly needed (avoid bulk downloads on GCP `e2-micro`) |
-| `GET /api/demon/cluster/status` | Live VM-1 (+ optional VM-2) RAM/Swap, version, uptime, and health |
-| `POST /api/demon/cluster/clone-sync` | Syncs branch `Deamon` to VM-2 over SSH (if VM-2 configured) |
-| `POST /api/demon/cluster/upgrade` | Downloads latest GitHub Actions build, tests on VM-2 canary (or direct atomic swap in single-VM mode), with `.prev` backup |
-| `POST /api/demon/cluster/rollback` | Restores VM-1 `/opt/demon/demon.prev` and restarts |
-| `GET /api/demon/storage/status` | Checks local VM disk + 5 TB Google Drive (`rclone about` in API mode or FUSE mount) |
-| `GET /api/demon/storage/files` | Browses `gdrive:DEAMON` via `rclone lsf` (`DEMON_DRIVE_MODE=api`) or `/mnt/demon-drive` |
-| `POST /api/demon/storage/backup` | Backs up AGY tokens, `.demon/`, and `repos.yaml` via `rclone copyto` (or FUSE mount) |
-| `GET /api/demon/context` | Returns live self-awareness markdown snapshot |
-| `POST /api/agy/accounts/import` | Imports `jetski-standalone-oauth-token` JSON directly for instant headless AGY sign-in |
-| `POST /api/auth/start-login` | Starts AGY Google OAuth and captures login URL |
-| `POST /api/auth/forward-callback` | Replays `http://localhost:<port>/...` redirect callback onto VM-1 |
+| `GET /app/` | Serves the `< 200 KB` installable Mobile PWA (6 tabs: Boss, Logs, Repos, Pool, Drive, VM) |
+| `GET/POST /api/demon/boss` | Gets or persists Main Boss choice (`opencode`/`agy`/`claude`/`codex`/`dsh`/`auto`), model, parallel limit, & auto-failover |
+| `GET /api/demon/agents` | Lists Main Boss and all subagents with pooled account readiness counters |
+| `GET/POST /api/demon/tasks` · `POST /api/demon/tasks/batch` · `POST /api/demon/tasks/abort` | Launches single or parallel multi-subagent batch tasks with automatic 429 quota failover & task persistence |
+| `GET/POST /api/demon/pool/*` | Lists, upserts, captures local logins, imports AGY logins, resets cooldowns, and removes pooled accounts |
+| `GET/POST /api/demon/schedules/*` | Lists, creates, runs now, or removes 24/7 recurring scheduled tasks |
+| `GET /api/demon/logs/recent` · `GET /api/demon/logs/stream` | Recent logs (+ optional `systemd=1`) and live SSE event stream (`X-Demon-Token` header auth) |
+| `GET/POST /api/demon/repos/*` | Lists, edits, and syncs all 20 repositories (`acct1`..`acct3`) via ephemeral `GIT_ASKPASS` |
+| `POST /api/demon/compute/dispatch` · `sync-secrets` · `runs` · `collect` | Triggers cloud workers (`chunk_size_mb=0` default = no split limit), pushes `RCLONE_CONF_B64`, and polls runs |
+| `GET/POST /api/demon/cluster/*` | Live VM RAM/Swap, VM-2 clone sync, binary self-upgrade (`--mode-json` + `.prev`), and rollback |
+| `GET/POST /api/demon/storage/*` | 5 TB Drive status (`DEMON_DRIVE_MODE=api`), browser (`rclone lsjson`), and encrypted state backup |
+| `GET/POST /api/demon/context` | Returns or syncs `~/.demon/DEMON_SYSTEM.md` live self-awareness snapshot |
+| `POST /api/agy/accounts/import` · `/api/auth/*` | Instant `jetski-standalone-oauth-token` JSON import and headless OAuth callback relay (auto-synced to pool) |

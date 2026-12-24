@@ -1,4 +1,4 @@
-const CACHE = 'deamon-shell-v1';
+const CACHE = 'deamon-shell-v2';
 const ASSETS = ['/app/', '/app/index.html', '/app/style.css', '/app/app.js', '/app/manifest.json', '/app/icon.svg'];
 
 self.addEventListener('install', (e) => {

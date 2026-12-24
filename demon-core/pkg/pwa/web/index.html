@@ -23,7 +23,7 @@
 
 <main>
   <section id="authCard" class="card">
-    <h2>Connect to DEAMON (VM-1)</h2>
+    <h2>Connect to DEAMON</h2>
     <p class="muted">Enter your 12-character <code>DEMON_TOKEN</code> from <code>/etc/demon/secrets.env</code> or <code>~/.demon_bridge/csrf_token.txt</code>.</p>
     <div class="row mt">
       <input id="tokenInput" type="password" placeholder="12-char DEMON_TOKEN" autocomplete="off">
@@ -33,50 +33,130 @@
   </section>
 
   <div id="appBody" class="hidden">
-    <!-- TAB 1: AGENTS -->
+    <!-- TAB 1: SUPER-AGENT BOSS & PARALLEL SUBAGENTS -->
     <section id="tab-agents" class="tab-panel">
       <div class="card">
         <div class="row between">
-          <h3>Main Agent & Subagents</h3>
+          <h3>Super-Agent Boss & Pool Config</h3>
           <button id="ctxBtn" class="sec sm">Blueprint</button>
+        </div>
+        <div class="row mt">
+          <select id="bossAgent" style="flex:2">
+            <option value="auto">Main Boss: Auto-Pick</option>
+            <option value="opencode">Main Boss: OpenCode</option>
+            <option value="agy">Main Boss: Antigravity (agy)</option>
+            <option value="claude">Main Boss: Claude Code</option>
+            <option value="codex">Main Boss: Codex</option>
+            <option value="dsh">Main Boss: DeepSeek Harness</option>
+            <option value="shell">Main Boss: VM Shell</option>
+          </select>
+          <input id="bossMaxParallel" type="number" min="1" max="12" value="3" placeholder="Parallel" style="flex:1">
+        </div>
+        <div class="row mt">
+          <input id="bossModel" placeholder="Optional Boss model override (e.g. anthropic/claude-sonnet-4)" style="flex:2">
+          <label class="row" style="font-size:12px"><input id="bossAutoFailover" type="checkbox" checked> Auto-Failover</label>
+        </div>
+        <input id="bossMission" class="mt" placeholder="Standing 24/7 Boss Mission (optional goal injected into Boss context)">
+        <div class="row mt">
+          <button id="saveBossBtn" class="sm">Save Boss Config</button>
+          <span id="bossMsg" class="muted"></span>
         </div>
         <div id="agentGrid" class="grid mt"></div>
       </div>
 
       <div class="card">
-        <h3>Run Task</h3>
+        <h3>Run Boss / Parallel Subagents</h3>
         <div class="row mt">
-          <select id="taskAgent">
-            <option value="main">DEAMON Main (Auto-Best Agent)</option>
+          <select id="taskAgent" style="flex:1">
+            <option value="main">DEAMON Boss (Selected Engine)</option>
+            <option value="opencode">Subagent: OpenCode</option>
             <option value="agy">Subagent: Antigravity (agy)</option>
             <option value="claude">Subagent: Claude Code</option>
             <option value="codex">Subagent: Codex</option>
-            <option value="opencode">Subagent: OpenCode</option>
             <option value="dsh">Subagent: DeepSeek Harness</option>
-            <option value="shell">Direct VM-1 Bash Shell</option>
+            <option value="shell">Direct VM Bash Shell</option>
           </select>
-          <select id="taskRepo">
-            <option value="">Default Workspace</option>
+          <select id="taskAccount" style="flex:1">
+            <option value="">Auto Failover Pool</option>
           </select>
         </div>
-        <textarea id="taskPrompt" class="mt" placeholder="Give DEAMON Main or a specific subagent a daily task, coding command, or workflow job..."></textarea>
+        <div class="row mt">
+          <select id="taskRepo" style="flex:1">
+            <option value="">Default Workspace</option>
+          </select>
+          <input id="taskModel" placeholder="Model override (optional)" style="flex:1">
+        </div>
+        <textarea id="taskPrompt" class="mt" placeholder="Give DEAMON Boss or a Subagent any task. Boss has $DEMON_BIN --ctl access to delegate parallel subagents, rotate pool accounts, run cloud workers, and self-upgrade..."></textarea>
         <div class="row mt">
           <button id="runTaskBtn">Execute Task</button>
+          <button id="runBatchBtn" class="sec">Run Parallel Batch</button>
           <span id="taskMsg" class="muted"></span>
+        </div>
+        <div class="row mt" style="font-size:12px">
+          <span class="muted">Parallel batch targets:</span>
+          <label><input type="checkbox" class="batch-ag" value="opencode" checked> opencode</label>
+          <label><input type="checkbox" class="batch-ag" value="agy" checked> agy</label>
+          <label><input type="checkbox" class="batch-ag" value="claude"> claude</label>
+          <label><input type="checkbox" class="batch-ag" value="codex"> codex</label>
+          <label><input type="checkbox" class="batch-ag" value="dsh"> dsh</label>
         </div>
       </div>
 
       <div class="card">
-        <h3>Recent Tasks</h3>
+        <h3>24/7 Autonomous Scheduler</h3>
+        <div class="row mt">
+          <input id="schedName" placeholder="Job name" style="flex:2">
+          <select id="schedAgent" style="flex:1">
+            <option value="main">Boss</option>
+            <option value="opencode">opencode</option>
+            <option value="agy">agy</option>
+            <option value="claude">claude</option>
+            <option value="codex">codex</option>
+            <option value="shell">shell</option>
+          </select>
+          <input id="schedInterval" type="number" min="1" value="60" placeholder="Min" style="flex:1">
+        </div>
+        <div class="row mt">
+          <input id="schedPrompt" placeholder="Recurring prompt or command run every N minutes 24/7" style="flex:3">
+          <button id="addSchedBtn" class="sm">Add 24/7 Job</button>
+        </div>
+        <div id="schedList" class="mt"></div>
+      </div>
+
+      <div class="card">
+        <h3>Active & Recent Tasks</h3>
         <div id="taskList" class="mt"></div>
       </div>
     </section>
 
-    <!-- TAB 2: 20 REPOS & COMPUTE -->
+    <!-- TAB 2: REAL-TIME STREAMING LOGS -->
+    <section id="tab-logs" class="tab-panel hidden">
+      <div class="card">
+        <div class="row between">
+          <h3>Live Streaming Console</h3>
+          <span id="logStatusPill" class="pill warn">Idle</span>
+        </div>
+        <div class="row mt">
+          <select id="logFilter" style="flex:1">
+            <option value="">All Sources</option>
+            <option value="orchestrator">orchestrator</option>
+            <option value="pool">pool / failover</option>
+            <option value="scheduler">scheduler</option>
+            <option value="system">system</option>
+          </select>
+          <label class="row" style="font-size:12px"><input id="logAutoScroll" type="checkbox" checked> Auto-scroll</label>
+          <button id="tailJournalBtn" class="sec sm">Systemd Journal</button>
+          <button id="clearLogBtn" class="sec sm">Clear</button>
+        </div>
+        <pre id="logConsole" class="console mt">Waiting for live stream...</pre>
+      </div>
+    </section>
+
+    <!-- TAB 3: 20 REPOS & GENERAL CLOUD COMPUTE -->
     <section id="tab-repos" class="tab-panel hidden">
       <div class="card">
         <div class="row between">
-          <h3>Direct-to-Drive Compute (GitHub Workers)</h3>
+          <h3>Cloud Workers (20 Repos · Optional Drive Upload)</h3>
           <span id="repoSummary" class="pill">0 / 20</span>
         </div>
         <div class="row mt">
@@ -87,14 +167,14 @@
             <option value="acct2">acct2</option>
             <option value="acct3">acct3</option>
           </select>
-          <input id="computeTask" placeholder="Job label (e.g. daily-video-batch)">
+          <input id="computeTask" placeholder="Job label (e.g. build-task, sync-job)">
           <input id="computeSourceUrl" placeholder="Direct URL (optional: streams straight to Drive via rclone)">
           <div class="row" style="width:100%">
             <input id="computeDriveDest" value="daily" placeholder="Drive folder (e.g. daily)" style="flex:2">
-            <input id="computeChunkMB" value="25" type="number" min="5" max="500" placeholder="Chunk MB" style="flex:1">
+            <input id="computeChunkMB" value="0" type="number" min="0" max="5000" placeholder="Split MB (0 = No Limit)" style="flex:1">
           </div>
-          <textarea id="computeCommand" placeholder="Optional custom worker shell script (save outputs in $DEMON_WORK_DIR; auto-split & moved to Drive)"></textarea>
-          <button id="dispatchBtn">Dispatch Direct-to-Drive</button>
+          <textarea id="computeCommand" placeholder="Custom command on GitHub worker (any automation/build/script; outputs in $DEMON_WORK_DIR go to Drive)"></textarea>
+          <button id="dispatchBtn">Dispatch Cloud Worker</button>
           <button id="syncSecretsBtn" class="sec sm">Push Rclone Secret to All Repos</button>
         </div>
         <pre id="computeOut" class="hidden"></pre>
@@ -111,21 +191,69 @@
       </div>
     </section>
 
-    <!-- TAB 3: 2-VM CLUSTER -->
-    <section id="tab-cluster" class="tab-panel hidden">
+    <!-- TAB 4: MULTI-ACCOUNT QUOTA POOL & OAUTH -->
+    <section id="tab-auth" class="tab-panel hidden">
       <div class="card">
-        <h3>VM-1 (Prod Brain) vs VM-2 (Clone Sandbox)</h3>
-        <div id="clusterView" class="mt"></div>
-        <div class="row mt">
-          <button id="cloneSyncBtn" class="sec">Sync Repo to VM-2</button>
-          <button id="upgradeBtn">Canary Self-Upgrade</button>
-          <button id="rollbackBtn" class="warn">Rollback .prev</button>
+        <div class="row between">
+          <h3>Unified Quota Pool (Auto-Failover)</h3>
+          <button id="resetCooldownBtn" class="sec sm">Reset Cooldowns</button>
         </div>
-        <pre id="clusterOut" class="hidden"></pre>
+        <div id="poolSummaryRow" class="row mt"></div>
+        <div class="row mt">
+          <button id="captureLocalBtn" class="sec sm">Capture Local CLI Logins</button>
+          <button id="syncAgyPoolBtn" class="sec sm">Sync AGY → Pool</button>
+        </div>
+        <div id="poolList" class="mt"></div>
+      </div>
+
+      <div class="card">
+        <h3>Add Account / API Key to Pool (5–10+ Accounts)</h3>
+        <div class="row mt">
+          <select id="poolProvider" style="flex:1">
+            <option value="opencode">opencode</option>
+            <option value="agy">agy (Google)</option>
+            <option value="claude">claude</option>
+            <option value="codex">codex</option>
+            <option value="dsh">dsh (DeepSeek)</option>
+            <option value="github">github</option>
+          </select>
+          <input id="poolLabel" placeholder="Label (e.g. Acct #2)" style="flex:1">
+        </div>
+        <div class="row mt">
+          <input id="poolEmail" placeholder="Email / Identifier (optional)" style="flex:1">
+          <input id="poolModel" placeholder="Model override (optional)" style="flex:1">
+          <input id="poolPriority" type="number" value="10" placeholder="Priority" style="width:78px">
+        </div>
+        <input id="poolEnvKey" class="mt" placeholder="Optional Env Key name (auto-detected if blank, e.g. OPENROUTER_API_KEY)">
+        <textarea id="poolSecretInput" class="mt" placeholder="Paste API Key (sk-..., gsk_..., AIza...) OR full Auth Token JSON ({...})"></textarea>
+        <div class="row mt">
+          <button id="addPoolBtn">Save to Failover Pool</button>
+          <span id="poolMsg" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>AGY Multi-Account Vault</h3>
+        <div id="agyAccountsView" class="mt muted">Loading...</div>
+        <div class="row mt">
+          <button id="agySaveBtn" class="sec sm">Save Current</button>
+          <button id="agyClearBtn" class="sec sm">Sign Out Locally</button>
+        </div>
+        <textarea id="agyTokenJson" class="mt" placeholder='Direct import jetski-standalone-oauth-token JSON: {"id_token_email":"you@gmail.com","token":{"refresh_token":"..."}}'></textarea>
+        <div class="row mt">
+          <button id="agyImportBtn" class="sm">Import AGY JSON</button>
+          <button id="agyStartOauthBtn" class="sec sm">Start Google Login</button>
+          <a id="agyOauthLink" class="pill ok hidden" target="_blank" rel="noopener">Open Sign-In</a>
+        </div>
+        <div class="row mt">
+          <input id="agyCallbackUrl" placeholder="Paste localhost redirect callback URL here" style="flex:2">
+          <button id="agyFinishOauthBtn" class="sm">Complete Login</button>
+        </div>
+        <p id="agyAuthMsg" class="muted mt"></p>
       </div>
     </section>
 
-    <!-- TAB 4: 5TB GOOGLE DRIVE -->
+    <!-- TAB 5: 5TB GOOGLE DRIVE -->
     <section id="tab-drive" class="tab-panel hidden">
       <div class="card">
         <div class="row between">
@@ -143,41 +271,20 @@
       </div>
     </section>
 
-    <!-- TAB 5: AGY LOGIN & SETTINGS -->
-    <section id="tab-auth" class="tab-panel hidden">
+    <!-- TAB 6: VM CLUSTER & SELF-UPGRADE -->
+    <section id="tab-cluster" class="tab-panel hidden">
       <div class="card">
-        <h3>AGY Google Accounts</h3>
-        <div id="agyAccountsView" class="mt muted">Loading...</div>
+        <h3>VM-1 (Brain) & Canary Self-Upgrade</h3>
+        <div id="clusterView" class="mt"></div>
         <div class="row mt">
-          <button id="agySaveBtn" class="sec sm">Save Current</button>
-          <button id="agyClearBtn" class="sec sm">Sign Out Locally</button>
+          <button id="cloneSyncBtn" class="sec">Sync Repo to VM-2</button>
+          <button id="upgradeBtn">Canary Self-Upgrade</button>
+          <button id="rollbackBtn" class="warn">Rollback .prev</button>
         </div>
+        <pre id="clusterOut" class="hidden"></pre>
       </div>
-
       <div class="card">
-        <h3>Method 1: Direct Token Import (No Browser Redirect Needed)</h3>
-        <p class="muted">Paste contents of local <code>~/.gemini/jetski-standalone-oauth-token</code> (or saved account JSON) from your phone/PC to log VM-1 into AGY immediately.</p>
-        <textarea id="agyTokenJson" placeholder='{"id_token_email":"you@gmail.com","token":{"refresh_token":"..."}}'></textarea>
-        <div class="row mt">
-          <button id="agyImportBtn">Import & Activate AGY</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3>Method 2: Headless Google OAuth Relay</h3>
-        <div class="row mt">
-          <button id="agyStartOauthBtn" class="sec">1. Start Google Login</button>
-          <a id="agyOauthLink" class="pill ok hidden" target="_blank" rel="noopener">2. Open Google Sign-In</a>
-        </div>
-        <input id="agyCallbackUrl" class="mt" placeholder="3. Paste failed http://localhost:PORT/... redirect URL here">
-        <div class="row mt">
-          <button id="agyFinishOauthBtn">4. Complete AGY Sign-In</button>
-        </div>
-        <p id="agyAuthMsg" class="muted mt"></p>
-      </div>
-
-      <div class="card">
-        <h3>Mobile App Settings</h3>
+        <h3>Mobile Session</h3>
         <button id="logoutAppBtn" class="warn sm">Lock / Clear Saved Token</button>
       </div>
     </section>
@@ -185,11 +292,12 @@
 </main>
 
 <nav id="tabBar" class="tabs hidden">
-  <button data-tab="agents" class="active">Agents</button>
-  <button data-tab="repos">20 Repos</button>
-  <button data-tab="cluster">2-VM</button>
-  <button data-tab="drive">5TB Drive</button>
-  <button data-tab="auth">AGY Auth</button>
+  <button data-tab="agents" class="active">Boss</button>
+  <button data-tab="logs">Logs</button>
+  <button data-tab="repos">Repos</button>
+  <button data-tab="auth">Pool</button>
+  <button data-tab="drive">Drive</button>
+  <button data-tab="cluster">VM</button>
 </nav>
 
 <script src="/app/app.js"></script>

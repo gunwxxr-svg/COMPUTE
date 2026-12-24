@@ -23,9 +23,9 @@ on:
         required: false
         default: daily
       chunk_size_mb:
-        description: Split/chunk size in MB (20-30 MB keeps disk tiny and uploads resilient)
+        description: Optional split size in MB (0 = no split / upload outputs as-is; set e.g. 25 only when splitting huge files)
         required: false
-        default: "25"
+        default: "0"
       command:
         description: Custom shell command or script; leave files in $DEMON_WORK_DIR for auto-upload to Drive
         required: false
@@ -63,7 +63,7 @@ jobs:
             echo "Notice: RCLONE_CONF_B64 secret not set; outputs stay in tiny log artifact only."
           fi
 
-      - name: Execute Chunked / Direct-to-Drive Pipeline
+      - name: Execute Autonomous / Direct-to-Drive Pipeline
         run: |
           set -euo pipefail
           WORK_DIR="$RUNNER_TEMP/demon_work"
@@ -77,7 +77,7 @@ jobs:
           [ -z "$CLEAN_DEST" ] && CLEAN_DEST="daily"
           REMOTE_TARGET="${DEMON_DRIVE_REMOTE}/${CLEAN_DEST}/${DAY_STAMP}"
 
-          echo "[DEAMON Worker] task=$DEMON_TASK dest=$REMOTE_TARGET chunk=${DEMON_CHUNK_MB}MB" | tee "$LOG_FILE"
+          echo "[DEAMON Worker] task=$DEMON_TASK dest=$REMOTE_TARGET split_mb=${DEMON_CHUNK_MB:-0}" | tee "$LOG_FILE"
 
           if [ -n "${DEMON_COMMAND_OVERRIDE:-}" ]; then
             bash -e -c "$DEMON_COMMAND_OVERRIDE" 2>&1 | tee -a "$LOG_FILE"
@@ -96,13 +96,13 @@ jobs:
             echo "Worker ready on $(uname -a)" | tee -a "$LOG_FILE"
           fi
 
-          # Split oversized files into 20-30MB chunks if requested before uploading, keeping runner SSD clean
+          # Split oversized files only when caller explicitly passed chunk_size_mb > 0.
           if [ "${HAS_RCLONE:-0}" = "1" ] && [ -n "$(ls -A "$WORK_DIR" 2>/dev/null || true)" ]; then
-            CHUNK_BYTES=$(( ${DEMON_CHUNK_MB:-25} * 1024 * 1024 ))
+            CHUNK_BYTES=$(( ${DEMON_CHUNK_MB:-0} * 1024 * 1024 ))
             if [ "$CHUNK_BYTES" -gt 0 ]; then
-              find "$WORK_DIR" -maxdepth 2 -type f -size "+${DEMON_CHUNK_MB:-25}M" | while read -r bigfile; do
+              find "$WORK_DIR" -maxdepth 2 -type f -size "+${DEMON_CHUNK_MB}M" | while read -r bigfile; do
                 echo "[DEAMON Worker] Splitting $(basename "$bigfile") into ${DEMON_CHUNK_MB}MB chunks..." | tee -a "$LOG_FILE"
-                split -b "${DEMON_CHUNK_MB:-25}M" -d -a 3 "$bigfile" "${bigfile}.part-"
+                split -b "${DEMON_CHUNK_MB}M" -d -a 3 "$bigfile" "${bigfile}.part-"
                 rm -f "$bigfile"
               done
             fi

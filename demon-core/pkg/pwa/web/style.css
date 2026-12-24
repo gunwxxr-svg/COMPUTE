@@ -103,6 +103,9 @@ pre {
   border-radius: 9px;
   padding: 8px;
 }
+input[type="checkbox"] { width: auto; accent-color: var(--accent); }
+.pill.boss { color: #ff99ab; border-color: rgba(255, 59, 92, 0.55); background: rgba(255, 59, 92, 0.14); }
+.console { max-height: 58vh; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.45; }
 nav.tabs {
   position: fixed;
   bottom: 0;
@@ -112,14 +115,14 @@ nav.tabs {
   backdrop-filter: blur(10px);
   border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   z-index: 30;
 }
 nav.tabs button {
   background: transparent;
   color: var(--muted);
   border-radius: 0;
-  padding: 10px 4px;
+  padding: 10px 2px;
   font-size: 11px;
   font-weight: 600;
 }

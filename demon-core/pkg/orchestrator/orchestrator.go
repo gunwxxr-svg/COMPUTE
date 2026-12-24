@@ -1,6 +1,6 @@
-// Package orchestrator provides DEAMON's unified Main Agent & Subagent task runner,
-// allowing X (or the Main Agent) to dispatch daily tasks or delegate sub-tasks across
-// agy, claude, codex, opencode, dsh, and direct VM shell commands from one API.
+// Package orchestrator provides DEAMON's unified Super-Agent Boss & Parallel Subagent
+// task runner, integrating multi-account quota failover, isolated sandboxes, persistence,
+// live log streaming, and 24/7 autonomous scheduling.
 package orchestrator
 
 import (
@@ -18,12 +18,14 @@ import (
 	"time"
 
 	"demon-agent/pkg/hub"
+	"demon-agent/pkg/logs"
+	"demon-agent/pkg/pool"
 	"demon-agent/pkg/selfaware"
 
 	"github.com/google/uuid"
 )
 
-// AgentInfo describes one agent backend available on the VM.
+// AgentInfo describes one agent backend and its pooled quota readiness.
 type AgentInfo struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -31,43 +33,75 @@ type AgentInfo struct {
 	Installed bool   `json:"installed"`
 	Path      string `json:"path,omitempty"`
 	SignedIn  bool   `json:"signed_in"`
+	IsBoss    bool   `json:"is_boss,omitempty"`
+	PoolReady int    `json:"pool_ready,omitempty"`
+	PoolTotal int    `json:"pool_total,omitempty"`
 	Detail    string `json:"detail,omitempty"`
 }
 
-// TaskRecord tracks a running or completed Main/Subagent task.
-type TaskRecord struct {
-	ID         string `json:"id"`
-	Agent      string `json:"agent"`
-	Prompt     string `json:"prompt"`
-	Repo       string `json:"repo,omitempty"`
-	Cwd        string `json:"cwd"`
-	Status     string `json:"status"` // queued | running | done | error | aborted
-	Output     string `json:"output"`
-	ExitCode   *int   `json:"exit_code,omitempty"`
-	StartedAt  string `json:"started_at"`
-	FinishedAt string `json:"finished_at,omitempty"`
-	DurationMs int64  `json:"duration_ms,omitempty"`
-	started    time.Time
-	cancel     context.CancelFunc
-	buf        bytes.Buffer
-	mu         sync.Mutex
+// TaskOptions configures single or subagent task execution.
+type TaskOptions struct {
+	Agent        string `json:"agent"`
+	Prompt       string `json:"prompt"`
+	Cwd          string `json:"cwd,omitempty"`
+	Repo         string `json:"repo,omitempty"`
+	AccountID    string `json:"account_id,omitempty"`
+	Model        string `json:"model,omitempty"`
+	ParentTaskID string `json:"parent_task_id,omitempty"`
+	NoFailover   bool   `json:"no_failover,omitempty"`
 }
 
-// Manager serves /api/demon/agents and /api/demon/tasks/.
+// TaskRecord tracks a queued, running, or completed Boss/Subagent task.
+type TaskRecord struct {
+	ID            string   `json:"id"`
+	Agent         string   `json:"agent"`
+	Role          string   `json:"role,omitempty"` // boss | subagent
+	Prompt        string   `json:"prompt"`
+	Repo          string   `json:"repo,omitempty"`
+	Cwd           string   `json:"cwd"`
+	Status        string   `json:"status"` // queued | running | done | error | aborted | interrupted
+	AccountID     string   `json:"account_id,omitempty"`
+	AccountLabel  string   `json:"account_label,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	ParentTaskID  string   `json:"parent_task_id,omitempty"`
+	Failovers     int      `json:"failovers,omitempty"`
+	TriedAccounts []string `json:"tried_accounts,omitempty"`
+	Output        string   `json:"output"`
+	ExitCode      *int     `json:"exit_code,omitempty"`
+	StartedAt     string   `json:"started_at"`
+	FinishedAt    string   `json:"finished_at,omitempty"`
+	DurationMs    int64    `json:"duration_ms,omitempty"`
+	started       time.Time
+	cancel        context.CancelFunc
+	buf           bytes.Buffer
+	mu            sync.Mutex
+}
+
+// Manager serves /api/demon/agents, /api/demon/boss, /api/demon/schedules, and /api/demon/tasks/.
 type Manager struct {
 	HomeDir      string
 	WorkspaceDir string
 	HubManager   *hub.HubManager
 	SelfAware    *selfaware.Manager
+	Pool         *pool.Manager
+	Logs         *logs.Hub
+	Port         string
+	SecToken     string
+	BinPath      string
 	CustomBins   map[string]string
 	Disabled     map[string]bool
 
-	mu    sync.Mutex
-	tasks map[string]*TaskRecord
-	order []string
+	mu          sync.Mutex
+	bossCfg     BossConfig
+	tasks       map[string]*TaskRecord
+	order       []string
+	schedMu     sync.Mutex
+	activeMu    sync.Mutex
+	activeHeavy int
+	nowFn       func() time.Time
 }
 
-// NewManager creates an orchestrator manager.
+// NewManager creates an orchestrator manager and restores saved task history.
 func NewManager(homeDir, workspaceDir string, hubMgr *hub.HubManager, sa *selfaware.Manager, customBins map[string]string, disabled map[string]bool) *Manager {
 	if customBins == nil {
 		customBins = map[string]string{}
@@ -75,15 +109,21 @@ func NewManager(homeDir, workspaceDir string, hubMgr *hub.HubManager, sa *selfaw
 	if disabled == nil {
 		disabled = map[string]bool{}
 	}
-	return &Manager{
+	exe, _ := os.Executable()
+	m := &Manager{
 		HomeDir:      homeDir,
 		WorkspaceDir: workspaceDir,
 		HubManager:   hubMgr,
 		SelfAware:    sa,
+		BinPath:      exe,
 		CustomBins:   customBins,
 		Disabled:     disabled,
 		tasks:        map[string]*TaskRecord{},
+		nowFn:        time.Now,
 	}
+	m.bossCfg = m.loadBossLocked()
+	m.restoreSavedTasks()
+	return m
 }
 
 func (m *Manager) resolveBin(agent string) (string, bool) {
@@ -98,7 +138,11 @@ func (m *Manager) resolveBin(agent string) (string, bool) {
 	candidates := []string{
 		filepath.Join(m.HomeDir, ".local", "bin", agent),
 		filepath.Join(m.HomeDir, ".opencode", "bin", agent),
+		filepath.Join(m.HomeDir, ".bun", "bin", agent),
+		filepath.Join(m.HomeDir, ".npm-global", "bin", agent),
 		filepath.Join(m.HomeDir, ".local", "share", "dsh", "node_modules", ".bin", agent),
+		filepath.Join("/usr/local/bin", agent),
+		filepath.Join("/usr/bin", agent),
 	}
 	for _, c := range candidates {
 		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
@@ -117,8 +161,15 @@ func (m *Manager) hasAgyToken() bool {
 	return err == nil && len(strings.TrimSpace(string(raw))) > 10
 }
 
-// ListAgents returns status for Main Agent and every subagent backend.
+// ListAgents returns status, Boss marker, and pooled quota counts for every backend.
 func (m *Manager) ListAgents() []AgentInfo {
+	boss := m.GetBossConfig()
+	resolvedBoss := m.pickMainAgent(boss)
+	var poolSummary map[string]map[string]int
+	if m.Pool != nil {
+		poolSummary = m.Pool.Summary()
+	}
+
 	agyPath, agyOK := m.resolveBin("agy")
 	if !agyOK && m.HubManager != nil {
 		if p := m.HubManager.GetAgyBin(); p != "" {
@@ -127,13 +178,10 @@ func (m *Manager) ListAgents() []AgentInfo {
 			}
 		}
 	}
-	agyDetail := "CLI not installed"
-	if agyOK {
-		agyDetail = "Ready"
-		if m.HubManager != nil {
-			st, _, _, _ := m.HubManager.GetStatusInfo()
-			agyDetail = "Hub: " + st
-		}
+	agyDetail := statusText(agyOK)
+	if agyOK && m.HubManager != nil {
+		st, _, _, _ := m.HubManager.GetStatusInfo()
+		agyDetail = "Hub: " + st
 	}
 
 	claudePath, claudeOK := m.resolveBin("claude")
@@ -146,15 +194,73 @@ func (m *Manager) ListAgents() []AgentInfo {
 		bashPath, bashOK = exec.LookPath("sh")
 	}
 
+	agyPool := poolSummary["agy"]
+	ocPool := poolSummary["opencode"]
+	claudePool := poolSummary["claude"]
+	codexPool := poolSummary["codex"]
+	dshPool := poolSummary["dsh"]
+
+	agySigned := m.hasAgyToken() || agyPool["total"] > 0
+	claudeSigned := fileExists(filepath.Join(m.HomeDir, ".claude.json")) || os.Getenv("ANTHROPIC_API_KEY") != "" || claudePool["total"] > 0
+	codexSigned := fileExists(filepath.Join(m.HomeDir, ".codex", "auth.json")) || os.Getenv("OPENAI_API_KEY") != "" || codexPool["total"] > 0
+	ocSigned := fileExists(filepath.Join(m.HomeDir, ".local", "share", "opencode", "auth.json")) || opencodeOK || ocPool["total"] > 0
+
 	return []AgentInfo{
-		{ID: "main", Name: "DEAMON Main", Role: "Primary Orchestrator", Installed: agyOK || claudeOK || codexOK || opencodeOK || dshOK || bashOK, SignedIn: m.hasAgyToken() || claudeOK || codexOK || opencodeOK, Detail: "Auto-routes to best online agent with full VM + 20-repo context"},
-		{ID: "agy", Name: "Antigravity (agy)", Role: "Subagent · Google", Installed: agyOK, Path: agyPath, SignedIn: m.hasAgyToken(), Detail: agyDetail},
-		{ID: "claude", Name: "Claude Code", Role: "Subagent · Anthropic", Installed: claudeOK, Path: claudePath, SignedIn: fileExists(filepath.Join(m.HomeDir, ".claude.json")) || os.Getenv("ANTHROPIC_API_KEY") != "", Detail: statusText(claudeOK)},
-		{ID: "codex", Name: "Codex", Role: "Subagent · OpenAI", Installed: codexOK, Path: codexPath, SignedIn: fileExists(filepath.Join(m.HomeDir, ".codex", "auth.json")) || os.Getenv("OPENAI_API_KEY") != "", Detail: statusText(codexOK)},
-		{ID: "opencode", Name: "OpenCode", Role: "Subagent · Multi-Model", Installed: opencodeOK, Path: opencodePath, SignedIn: opencodeOK, Detail: statusText(opencodeOK)},
-		{ID: "dsh", Name: "DeepSeek Harness", Role: "Subagent · DeepSeek", Installed: dshOK, Path: dshPath, SignedIn: dshOK, Detail: statusText(dshOK)},
-		{ID: "shell", Name: "VM Shell (Direct)", Role: "Full Oracle VM Access", Installed: bashOK, Path: bashPath, SignedIn: true, Detail: "Direct bash command execution on VM-1"},
+		{
+			ID:        "main",
+			Name:      "DEAMON Boss (" + resolvedBoss + ")",
+			Role:      "Super-Agent Orchestrator",
+			Installed: agyOK || claudeOK || codexOK || opencodeOK || dshOK || bashOK,
+			SignedIn:  agySigned || claudeSigned || codexSigned || ocSigned,
+			IsBoss:    true,
+			Detail:    fmt.Sprintf("Selected: %s -> %s (parallel=%d, failover=%v)", boss.BossAgent, resolvedBoss, boss.MaxParallel, boss.AutoFailover),
+		},
+		{
+			ID: "opencode", Name: "OpenCode", Role: "Multi-Model Boss / Subagent",
+			Installed: opencodeOK, Path: opencodePath, SignedIn: ocSigned, IsBoss: resolvedBoss == "opencode",
+			PoolReady: ocPool["ready"], PoolTotal: ocPool["total"], Detail: poolDetail(opencodeOK, ocPool),
+		},
+		{
+			ID: "agy", Name: "Antigravity (agy)", Role: "Google Boss / Subagent",
+			Installed: agyOK, Path: agyPath, SignedIn: agySigned, IsBoss: resolvedBoss == "agy",
+			PoolReady: agyPool["ready"], PoolTotal: agyPool["total"], Detail: agyDetailWithPool(agyDetail, agyPool),
+		},
+		{
+			ID: "claude", Name: "Claude Code", Role: "Anthropic Boss / Subagent",
+			Installed: claudeOK, Path: claudePath, SignedIn: claudeSigned, IsBoss: resolvedBoss == "claude",
+			PoolReady: claudePool["ready"], PoolTotal: claudePool["total"], Detail: poolDetail(claudeOK, claudePool),
+		},
+		{
+			ID: "codex", Name: "Codex", Role: "OpenAI Boss / Subagent",
+			Installed: codexOK, Path: codexPath, SignedIn: codexSigned, IsBoss: resolvedBoss == "codex",
+			PoolReady: codexPool["ready"], PoolTotal: codexPool["total"], Detail: poolDetail(codexOK, codexPool),
+		},
+		{
+			ID: "dsh", Name: "DeepSeek Harness", Role: "DeepSeek Subagent",
+			Installed: dshOK, Path: dshPath, SignedIn: dshOK || dshPool["total"] > 0, IsBoss: resolvedBoss == "dsh",
+			PoolReady: dshPool["ready"], PoolTotal: dshPool["total"], Detail: poolDetail(dshOK, dshPool),
+		},
+		{
+			ID: "shell", Name: "VM Shell (Direct)", Role: "Full Linux VM Root Control",
+			Installed: bashOK, Path: bashPath, SignedIn: true, IsBoss: resolvedBoss == "shell",
+			Detail: "Direct bash command execution on VM",
+		},
 	}
+}
+
+func poolDetail(ok bool, st map[string]int) string {
+	base := statusText(ok)
+	if st["total"] > 0 {
+		return fmt.Sprintf("%s · Pool %d/%d ready", base, st["ready"], st["total"])
+	}
+	return base
+}
+
+func agyDetailWithPool(base string, st map[string]int) string {
+	if st["total"] > 0 {
+		return fmt.Sprintf("%s · Pool %d/%d ready", base, st["ready"], st["total"])
+	}
+	return base
 }
 
 func statusText(ok bool) string {
@@ -169,16 +275,31 @@ func fileExists(p string) bool {
 	return err == nil && !fi.IsDir()
 }
 
-func (m *Manager) pickMainAgent() string {
-	for _, cand := range []string{"agy", "claude", "codex", "opencode", "dsh"} {
+func (m *Manager) pickMainAgent(boss BossConfig) string {
+	if boss.BossAgent != "" && boss.BossAgent != "auto" && boss.BossAgent != "main" {
+		return boss.BossAgent
+	}
+	var summary map[string]map[string]int
+	if m.Pool != nil {
+		summary = m.Pool.Summary()
+	}
+	for _, cand := range []string{"opencode", "agy", "claude", "codex", "dsh"} {
 		if _, ok := m.resolveBin(cand); ok {
-			if cand == "agy" && !m.hasAgyToken() {
-				continue
+			if summary[cand]["ready"] > 0 {
+				return cand
 			}
-			return cand
+			if cand == "agy" && m.hasAgyToken() {
+				return cand
+			}
+			if cand == "claude" && (fileExists(filepath.Join(m.HomeDir, ".claude.json")) || os.Getenv("ANTHROPIC_API_KEY") != "") {
+				return cand
+			}
+			if cand == "codex" && (fileExists(filepath.Join(m.HomeDir, ".codex", "auth.json")) || os.Getenv("OPENAI_API_KEY") != "") {
+				return cand
+			}
 		}
 	}
-	for _, cand := range []string{"agy", "claude", "codex", "opencode", "dsh"} {
+	for _, cand := range []string{"opencode", "agy", "claude", "codex", "dsh"} {
 		if _, ok := m.resolveBin(cand); ok {
 			return cand
 		}
@@ -186,20 +307,35 @@ func (m *Manager) pickMainAgent() string {
 	return "shell"
 }
 
-// StartTask launches an async task on Main Agent or a chosen Subagent.
+// StartTask preserves simple compatibility signature while routing through Boss/Pool failover.
 func (m *Manager) StartTask(agent, prompt, cwd, repo string) (*TaskRecord, error) {
-	agent = strings.ToLower(strings.TrimSpace(agent))
-	if agent == "" || agent == "main" {
-		agent = m.pickMainAgent()
+	return m.StartTaskWithOpts(TaskOptions{
+		Agent:  agent,
+		Prompt: prompt,
+		Cwd:    cwd,
+		Repo:   repo,
+	})
+}
+
+// StartTaskWithOpts launches an async Boss or Subagent task with pooled account isolation and auto-failover.
+func (m *Manager) StartTaskWithOpts(opts TaskOptions) (*TaskRecord, error) {
+	boss := m.GetBossConfig()
+	rawAgent := strings.ToLower(strings.TrimSpace(opts.Agent))
+	role := "subagent"
+	resolvedAgent := rawAgent
+	if rawAgent == "" || rawAgent == "main" || rawAgent == "boss" {
+		role = "boss"
+		resolvedAgent = m.pickMainAgent(boss)
 	}
-	prompt = strings.TrimSpace(prompt)
+
+	prompt := strings.TrimSpace(opts.Prompt)
 	if prompt == "" {
 		return nil, fmt.Errorf("prompt cannot be empty")
 	}
 
-	workDir := strings.TrimSpace(cwd)
-	if workDir == "" && repo != "" {
-		cand := filepath.Join(m.HomeDir, "projects", filepath.Base(repo))
+	workDir := strings.TrimSpace(opts.Cwd)
+	if workDir == "" && opts.Repo != "" {
+		cand := filepath.Join(m.HomeDir, "projects", filepath.Base(opts.Repo))
 		if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
 			workDir = cand
 		}
@@ -211,52 +347,33 @@ func (m *Manager) StartTask(agent, prompt, cwd, repo string) (*TaskRecord, error
 		workDir = m.HomeDir
 	}
 
-	fullPrompt := prompt
-	if agent != "shell" && m.SelfAware != nil {
-		// Sync live architecture snapshot for subagents without bloating short prompts.
-		_, _ = m.SelfAware.SyncFile()
-		sysPath := filepath.Join(m.HomeDir, ".demon", "DEMON_SYSTEM.md")
-		fullPrompt = fmt.Sprintf("[DEAMON Context File: %s | Target Repo: %s]\n\n%s", sysPath, repo, prompt)
+	effectiveModel := strings.TrimSpace(opts.Model)
+	if effectiveModel == "" && role == "boss" {
+		effectiveModel = boss.BossModel
 	}
 
-	cmd, err := m.buildCommand(agent, fullPrompt, prompt, workDir)
-	if err != nil {
-		return nil, err
-	}
-
+	now := m.nowFn().UTC()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	execCmd := exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
-	execCmd.Dir = workDir
-	execCmd.Env = os.Environ()
-
-	now := time.Now().UTC()
 	rec := &TaskRecord{
-		ID:        "task-" + uuid.NewString()[:8],
-		Agent:     agent,
-		Prompt:    prompt,
-		Repo:      repo,
-		Cwd:       workDir,
-		Status:    "running",
-		StartedAt: now.Format(time.RFC3339),
-		started:   now,
-		cancel:    cancel,
+		ID:           "task-" + uuid.NewString()[:8],
+		Agent:        resolvedAgent,
+		Role:         role,
+		Prompt:       prompt,
+		Repo:         opts.Repo,
+		Cwd:          workDir,
+		Status:       "queued",
+		Model:        effectiveModel,
+		ParentTaskID: strings.TrimSpace(opts.ParentTaskID),
+		StartedAt:    now.Format(time.RFC3339),
+		started:      now,
+		cancel:       cancel,
 	}
 
-	pr, pw, err := os.Pipe()
-	if err != nil {
+	// Validate binary exists up-front so missing CLIs fail fast before queuing.
+	if _, err := m.buildCommand(resolvedAgent, prompt, prompt, workDir, effectiveModel); err != nil {
 		cancel()
 		return nil, err
 	}
-	execCmd.Stdout = pw
-	execCmd.Stderr = pw
-
-	if err := execCmd.Start(); err != nil {
-		pw.Close()
-		pr.Close()
-		cancel()
-		return nil, err
-	}
-	pw.Close()
 
 	m.mu.Lock()
 	m.tasks[rec.ID] = rec
@@ -269,53 +386,319 @@ func (m *Manager) StartTask(agent, prompt, cwd, repo string) (*TaskRecord, error
 		}
 	}
 	m.mu.Unlock()
+	m.persistTask(rec)
 
-	go func() {
-		defer pr.Close()
-		defer cancel()
-		tmp := make([]byte, 4096)
-		for {
-			n, rerr := pr.Read(tmp)
-			if n > 0 {
-				rec.mu.Lock()
-				if rec.buf.Len() < 512*1024 {
-					rec.buf.Write(tmp[:n])
-				}
-				rec.Output = rec.buf.String()
-				rec.mu.Unlock()
-			}
-			if rerr != nil {
-				break
-			}
-		}
-		waitErr := execCmd.Wait()
-		code := 0
-		if execCmd.ProcessState != nil {
-			code = execCmd.ProcessState.ExitCode()
-		}
-		fin := time.Now().UTC()
-		rec.mu.Lock()
-		rec.ExitCode = &code
-		rec.FinishedAt = fin.Format(time.RFC3339)
-		rec.DurationMs = fin.Sub(rec.started).Milliseconds()
-		if rec.Status != "aborted" {
-			if waitErr != nil {
-				rec.Status = "error"
-				if rec.Output == "" {
-					rec.Output = waitErr.Error()
-				}
-			} else {
-				rec.Status = "done"
-			}
-		}
-		rec.mu.Unlock()
-		m.persistTask(rec)
-	}()
+	if m.Logs != nil {
+		m.Logs.Emit("INFO", "orchestrator", rec.ID, fmt.Sprintf("Queued %s task (agent=%s, repo=%q)", role, resolvedAgent, opts.Repo))
+	}
 
+	go m.executeTask(ctx, rec, resolvedAgent, role, boss, opts)
 	return rec.snapshot(), nil
 }
 
-func (m *Manager) buildCommand(agent, fullPrompt, rawPrompt, workDir string) (*exec.Cmd, error) {
+func (m *Manager) acquireSlot(ctx context.Context, heavy bool) (func(), bool) {
+	if !heavy {
+		return func() {}, true
+	}
+	for {
+		maxP := m.GetBossConfig().MaxParallel
+		if maxP <= 0 {
+			maxP = 3
+		}
+		m.activeMu.Lock()
+		if m.activeHeavy < maxP {
+			m.activeHeavy++
+			m.activeMu.Unlock()
+			return func() {
+				m.activeMu.Lock()
+				if m.activeHeavy > 0 {
+					m.activeHeavy--
+				}
+				m.activeMu.Unlock()
+			}, true
+		}
+		m.activeMu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return func() {}, false
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func (m *Manager) executeTask(ctx context.Context, rec *TaskRecord, agent, role string, boss BossConfig, opts TaskOptions) {
+	defer rec.cancel()
+	release, acquired := m.acquireSlot(ctx, agent != "shell")
+	if !acquired {
+		m.finishTask(rec, "aborted", -1)
+		return
+	}
+	defer release()
+
+	rec.mu.Lock()
+	if rec.Status == "aborted" {
+		rec.mu.Unlock()
+		return
+	}
+	rec.Status = "running"
+	rec.mu.Unlock()
+
+	fullPrompt := m.composePrompt(rec, agent, role, boss, opts)
+	tried := map[string]bool{}
+	var prePicked *pool.Account
+	if m.Pool != nil && agent != "shell" {
+		prePicked, _ = m.Pool.PickNext(agent, strings.TrimSpace(opts.AccountID), tried)
+	}
+
+	maxAttempts := 1
+	if boss.AutoFailover && !opts.NoFailover && boss.MaxFailovers > 0 {
+		maxAttempts += boss.MaxFailovers
+	}
+
+	lastCode := 0
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			break
+		}
+		acc := prePicked
+		prePicked = nil
+
+		if attempt > 0 && m.Logs != nil {
+			lbl := "host-default"
+			if acc != nil {
+				lbl = acc.ID + " (" + acc.Label + ")"
+			}
+			m.Logs.Emit("FAILOVER", "pool", rec.ID, fmt.Sprintf("Retry #%d using account %s", attempt, lbl))
+		}
+
+		effectiveModel := rec.Model
+		if effectiveModel == "" && acc != nil && acc.Model != "" {
+			effectiveModel = acc.Model
+		}
+
+		rec.mu.Lock()
+		if acc != nil {
+			rec.AccountID = acc.ID
+			rec.AccountLabel = acc.Label
+			rec.TriedAccounts = append(rec.TriedAccounts, acc.ID)
+		}
+		rec.Model = effectiveModel
+		rec.mu.Unlock()
+
+		code, attemptOut, waitErr := m.runAttempt(ctx, rec, agent, role, fullPrompt, opts.Prompt, rec.Cwd, acc, effectiveModel)
+		lastCode = code
+
+		rec.mu.Lock()
+		aborted := rec.Status == "aborted"
+		rec.mu.Unlock()
+		if aborted {
+			m.finishTask(rec, "aborted", code)
+			return
+		}
+
+		quotaHit, qReason := pool.DetectQuotaError(code, attemptOut)
+		if acc != nil && m.Pool != nil {
+			errNote := ""
+			if waitErr != nil {
+				errNote = qReason
+				if errNote == "" {
+					errNote = waitErr.Error()
+				}
+			}
+			m.Pool.MarkResult(acc.ID, quotaHit, boss.CooldownMinutes, errNote)
+		}
+
+		if waitErr == nil && code == 0 {
+			m.finishTask(rec, "done", 0)
+			return
+		}
+
+		if quotaHit && boss.AutoFailover && !opts.NoFailover && acc != nil && attempt+1 < maxAttempts && m.Pool != nil {
+			tried[acc.ID] = true
+			nextAcc, _ := m.Pool.PickNext(agent, "", tried)
+			if nextAcc != nil {
+				prePicked = nextAcc
+				note := fmt.Sprintf("\n[DEAMON AUTO-FAILOVER] %s hit %s -> switching to %s (%s)\n",
+					acc.ID, qReason, nextAcc.ID, nextAcc.Label)
+				rec.appendOutput(note)
+				rec.mu.Lock()
+				rec.Failovers++
+				rec.mu.Unlock()
+				if m.Logs != nil {
+					m.Logs.Emit("FAILOVER", "pool", rec.ID, strings.TrimSpace(note))
+				}
+				continue
+			}
+			if m.Logs != nil {
+				m.Logs.Emit("WARN", "pool", rec.ID, "All pooled accounts for "+agent+" are exhausted or in cooldown")
+			}
+		}
+
+		m.finishTask(rec, "error", lastCode)
+		return
+	}
+
+	m.finishTask(rec, "error", lastCode)
+}
+
+func (m *Manager) composePrompt(rec *TaskRecord, agent, role string, boss BossConfig, opts TaskOptions) string {
+	if agent == "shell" {
+		return opts.Prompt
+	}
+	sysPath := filepath.Join(m.HomeDir, ".demon", "DEMON_SYSTEM.md")
+	if m.SelfAware != nil {
+		if synced, err := m.SelfAware.SyncFile(); err == nil && synced != "" {
+			sysPath = synced
+		}
+	}
+	var hdr strings.Builder
+	hdr.WriteString(fmt.Sprintf("[DEAMON %s | TaskID: %s | Context: %s", strings.ToUpper(role), rec.ID, sysPath))
+	if opts.Repo != "" {
+		hdr.WriteString(" | Repo: " + opts.Repo)
+	}
+	if opts.ParentTaskID != "" {
+		hdr.WriteString(" | ParentTask: " + opts.ParentTaskID)
+	}
+	hdr.WriteString("]\n")
+	if role == "boss" {
+		hdr.WriteString("[Boss Controls: Use `$DEMON_BIN --ctl ...` or `$DEMON_API_URL` with `$DEMON_TOKEN` to delegate parallel subagents, inspect quota pool, trigger 20-repo cloud compute, write 5TB Drive, schedule 24/7 jobs, or self-upgrade.]\n")
+		if boss.AutonomousMission != "" {
+			hdr.WriteString("[Standing 24/7 Mission: " + boss.AutonomousMission + "]\n")
+		}
+	}
+	hdr.WriteString("\n")
+	hdr.WriteString(opts.Prompt)
+	return hdr.String()
+}
+
+func (m *Manager) buildControlEnv(rec *TaskRecord, role string, acc *pool.Account) []string {
+	env := os.Environ()
+	if acc != nil && m.Pool != nil {
+		if sbEnv, _, err := m.Pool.PrepareSandboxEnv(acc, env); err == nil {
+			env = sbEnv
+		}
+	}
+	port := m.Port
+	if port == "" {
+		port = "1234"
+	}
+	extra := []string{
+		"DEMON_API_URL=http://127.0.0.1:" + port,
+		"DEMON_TASK_ID=" + rec.ID,
+		"DEMON_AGENT_ROLE=" + role,
+		"DEMON_REAL_HOME=" + m.HomeDir,
+	}
+	if m.SecToken != "" {
+		extra = append(extra, "DEMON_TOKEN="+m.SecToken)
+	}
+	if m.BinPath != "" {
+		extra = append(extra, "DEMON_BIN="+m.BinPath)
+	}
+	if rec.ParentTaskID != "" {
+		extra = append(extra, "DEMON_PARENT_TASK_ID="+rec.ParentTaskID)
+	}
+	return append(env, extra...)
+}
+
+func (m *Manager) runAttempt(ctx context.Context, rec *TaskRecord, agent, role, fullPrompt, rawPrompt, workDir string, acc *pool.Account, model string) (int, string, error) {
+	cmd, err := m.buildCommand(agent, fullPrompt, rawPrompt, workDir, model)
+	if err != nil {
+		return -1, "", err
+	}
+	execCmd := exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
+	execCmd.Dir = workDir
+	execCmd.Env = m.buildControlEnv(rec, role, acc)
+
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return -1, "", err
+	}
+	execCmd.Stdout = pw
+	execCmd.Stderr = pw
+
+	if m.Logs != nil {
+		acctTag := "default"
+		if acc != nil {
+			acctTag = acc.ID
+		}
+		m.Logs.Emit("INFO", "orchestrator", rec.ID, fmt.Sprintf("Executing %s (account=%s, model=%q)", agent, acctTag, model))
+	}
+
+	if err := execCmd.Start(); err != nil {
+		pw.Close()
+		pr.Close()
+		return -1, err.Error(), err
+	}
+	pw.Close()
+
+	var attemptBuf bytes.Buffer
+	tmp := make([]byte, 4096)
+	for {
+		n, rerr := pr.Read(tmp)
+		if n > 0 {
+			chunk := string(tmp[:n])
+			rec.appendOutput(chunk)
+			if attemptBuf.Len() < 64*1024 {
+				attemptBuf.WriteString(chunk)
+			}
+			if m.Logs != nil {
+				m.Logs.EmitChunk("agent:"+agent, rec.ID, chunk)
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	pr.Close()
+
+	waitErr := execCmd.Wait()
+	code := 0
+	if execCmd.ProcessState != nil {
+		code = execCmd.ProcessState.ExitCode()
+	} else if waitErr != nil {
+		code = -1
+	}
+	if waitErr != nil && attemptBuf.Len() == 0 {
+		rec.appendOutput(waitErr.Error() + "\n")
+	}
+	return code, attemptBuf.String(), waitErr
+}
+
+func (m *Manager) finishTask(rec *TaskRecord, status string, code int) {
+	fin := m.nowFn().UTC()
+	rec.mu.Lock()
+	if rec.Status == "aborted" {
+		status = "aborted"
+	}
+	rec.Status = status
+	c := code
+	rec.ExitCode = &c
+	rec.FinishedAt = fin.Format(time.RFC3339)
+	rec.DurationMs = fin.Sub(rec.started).Milliseconds()
+	rec.mu.Unlock()
+	m.persistTask(rec)
+	if m.Logs != nil {
+		lvl := "INFO"
+		if status == "error" {
+			lvl = "ERROR"
+		} else if status == "aborted" {
+			lvl = "WARN"
+		}
+		m.Logs.Emit(lvl, "orchestrator", rec.ID, fmt.Sprintf("Task %s (%s, exit=%d, failovers=%d)", status, rec.Agent, code, rec.Failovers))
+	}
+}
+
+func (r *TaskRecord) appendOutput(s string) {
+	r.mu.Lock()
+	if r.buf.Len() < 512*1024 {
+		r.buf.WriteString(s)
+		r.Output = r.buf.String()
+	}
+	r.mu.Unlock()
+}
+
+func (m *Manager) buildCommand(agent, fullPrompt, rawPrompt, workDir, model string) (*exec.Cmd, error) {
 	switch agent {
 	case "shell":
 		sh := "/bin/bash"
@@ -334,19 +717,33 @@ func (m *Manager) buildCommand(agent, fullPrompt, rawPrompt, workDir string) (*e
 		if !ok {
 			return nil, fmt.Errorf("claude binary not found on VM")
 		}
-		return exec.Command(bin, "-p", fullPrompt, "--dangerously-skip-permissions"), nil
+		args := []string{"-p", fullPrompt, "--dangerously-skip-permissions"}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+		return exec.Command(bin, args...), nil
 	case "codex":
 		bin, ok := m.resolveBin("codex")
 		if !ok {
 			return nil, fmt.Errorf("codex binary not found on VM")
 		}
-		return exec.Command(bin, "exec", "--full-auto", fullPrompt), nil
+		args := []string{"exec", "--full-auto"}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+		args = append(args, fullPrompt)
+		return exec.Command(bin, args...), nil
 	case "opencode":
 		bin, ok := m.resolveBin("opencode")
 		if !ok {
 			return nil, fmt.Errorf("opencode binary not found on VM")
 		}
-		return exec.Command(bin, "run", fullPrompt), nil
+		args := []string{"run"}
+		if model != "" {
+			args = append(args, "-m", model)
+		}
+		args = append(args, fullPrompt)
+		return exec.Command(bin, args...), nil
 	case "dsh":
 		bin, ok := m.resolveBin("dsh")
 		if !ok {
@@ -373,6 +770,9 @@ func (r *TaskRecord) snapshot() *TaskRecord {
 	defer r.mu.Unlock()
 	cp := *r
 	cp.cancel = nil
+	if len(r.TriedAccounts) > 0 {
+		cp.TriedAccounts = append([]string(nil), r.TriedAccounts...)
+	}
 	return &cp
 }
 
@@ -391,7 +791,7 @@ func (m *Manager) ListTasks() []*TaskRecord {
 	return out
 }
 
-// Abort cancels a running task.
+// Abort cancels a queued or running task.
 func (m *Manager) Abort(id string) bool {
 	m.mu.Lock()
 	r := m.tasks[strings.TrimSpace(id)]
@@ -413,11 +813,12 @@ func (m *Manager) Abort(id string) bool {
 func (m *Manager) ServeAgents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
+		"boss":    m.GetBossConfig(),
 		"agents":  m.ListAgents(),
 	})
 }
 
-// ServeTasks handles /api/demon/tasks/.
+// ServeTasks handles /api/demon/tasks/ (including /batch for parallel subagents).
 func (m *Manager) ServeTasks(w http.ResponseWriter, r *http.Request) {
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/demon/tasks"), "/")
 	switch {
@@ -425,22 +826,45 @@ func (m *Manager) ServeTasks(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "tasks": m.ListTasks()})
 
 	case rest == "" && r.Method == http.MethodPost:
-		var req struct {
-			Agent  string `json:"agent"`
-			Prompt string `json:"prompt"`
-			Cwd    string `json:"cwd"`
-			Repo   string `json:"repo"`
-		}
+		var req TaskOptions
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "invalid JSON"})
 			return
 		}
-		rec, err := m.StartTask(req.Agent, req.Prompt, req.Cwd, req.Repo)
+		rec, err := m.StartTaskWithOpts(req)
 		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "task": rec})
+
+	case rest == "batch" && r.Method == http.MethodPost:
+		var req struct {
+			ParentTaskID string        `json:"parent_task_id"`
+			Tasks        []TaskOptions `json:"tasks"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10)).Decode(&req); err != nil || len(req.Tasks) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "tasks array required"})
+			return
+		}
+		started := []*TaskRecord{}
+		errs := []string{}
+		for _, item := range req.Tasks {
+			if item.ParentTaskID == "" {
+				item.ParentTaskID = req.ParentTaskID
+			}
+			rec, err := m.StartTaskWithOpts(item)
+			if err != nil {
+				errs = append(errs, err.Error())
+			} else {
+				started = append(started, rec)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success": len(started) > 0,
+			"tasks":   started,
+			"errors":  errs,
+		})
 
 	case rest == "abort" && r.Method == http.MethodPost:
 		var req struct {

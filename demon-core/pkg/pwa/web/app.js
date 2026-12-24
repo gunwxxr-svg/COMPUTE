@@ -4,6 +4,8 @@ let token = localStorage.getItem(STORAGE_KEY) || '';
 let activeTab = 'agents';
 let drivePath = '';
 let pollTimer = null;
+let logAbort = null;
+let logBuffer = [];
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/app/sw.js').catch(() => {});
@@ -33,6 +35,7 @@ function esc(s) {
 }
 
 function lockApp(msg) {
+  stopLogStream();
   token = '';
   localStorage.removeItem(STORAGE_KEY);
   $('authCard').classList.remove('hidden');
@@ -57,36 +60,145 @@ async function unlockApp(candidate) {
     $('connPill').className = 'pill ok';
     $('authErr').textContent = '';
     refreshAll();
+    startLogStream();
   } catch (e) {
-    lockApp('Invalid token or unreachable VM-1.');
+    lockApp('Invalid token or unreachable DEAMON server.');
+  }
+}
+
+function stopLogStream() {
+  if (logAbort) {
+    logAbort.abort();
+    logAbort = null;
+  }
+}
+
+function renderLogs() {
+  const filter = ($('logFilter')?.value || '').toLowerCase();
+  const visible = filter ? logBuffer.filter((e) => (e.source || '').toLowerCase().includes(filter) || (e.level || '').toLowerCase().includes(filter)) : logBuffer;
+  const el = $('logConsole');
+  if (!el) return;
+  el.textContent = visible.length ? visible.map((e) => {
+    const t = (e.time || '').replace('T', ' ').replace('Z', '');
+    const task = e.task_id ? ` [${e.task_id}]` : '';
+    return `[${t}] [${e.level}] [${e.source}]${task} ${e.message}`;
+  }).join('\n') : 'No matching log lines yet.';
+  if ($('logAutoScroll')?.checked) el.scrollTop = el.scrollHeight;
+}
+
+async function startLogStream() {
+  stopLogStream();
+  if (!token) return;
+  logAbort = new AbortController();
+  const pill = $('logStatusPill');
+  if (pill) { pill.textContent = 'Connecting'; pill.className = 'pill warn'; }
+  try {
+    const res = await fetch('/api/demon/logs/stream', {
+      headers: { 'X-Demon-Token': token },
+      signal: logAbort.signal
+    });
+    if (!res.ok || !res.body) throw new Error('Stream HTTP ' + res.status);
+    if (pill) { pill.textContent = 'Live SSE'; pill.className = 'pill ok'; }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let carry = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      carry += dec.decode(value, { stream: true });
+      const blocks = carry.split('\n\n');
+      carry = blocks.pop() || '';
+      for (const blk of blocks) {
+        const line = blk.split('\n').find((l) => l.startsWith('data: '));
+        if (!line) continue;
+        try {
+          const obj = JSON.parse(line.slice(6));
+          logBuffer.push(obj);
+          if (logBuffer.length > 350) logBuffer.splice(0, logBuffer.length - 350);
+        } catch (_) {}
+      }
+      renderLogs();
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    if (pill) { pill.textContent = 'Reconnecting'; pill.className = 'pill bad'; }
+    setTimeout(() => { if (token) startLogStream(); }, 3500);
   }
 }
 
 async function refreshAgents() {
-  const [ag, tk] = await Promise.all([api('/api/demon/agents'), api('/api/demon/tasks')]);
+  const [ag, tk, pl, sc] = await Promise.all([
+    api('/api/demon/agents'),
+    api('/api/demon/tasks'),
+    api('/api/demon/pool'),
+    api('/api/demon/schedules')
+  ]);
+  const boss = ag.boss || {};
+  $('bossAgent').value = boss.boss_agent || 'auto';
+  if (document.activeElement !== $('bossModel')) $('bossModel').value = boss.boss_model || '';
+  if (document.activeElement !== $('bossMaxParallel')) $('bossMaxParallel').value = boss.max_parallel || 3;
+  $('bossAutoFailover').checked = boss.auto_failover !== false;
+  if (document.activeElement !== $('bossMission')) $('bossMission').value = boss.autonomous_mission || '';
+
   $('agentGrid').innerHTML = (ag.agents || []).map((a) => `
     <div class="tile">
       <div class="row between">
         <strong>${esc(a.name)}</strong>
-        <span class="pill ${a.installed ? (a.signed_in ? 'ok' : 'warn') : 'bad'}">${a.installed ? (a.signed_in ? 'Ready' : 'Auth') : 'Off'}</span>
+        <div>
+          ${a.is_boss ? `<span class="pill boss">BOSS</span>` : ''}
+          <span class="pill ${a.installed ? (a.signed_in ? 'ok' : 'warn') : 'bad'}">${a.installed ? (a.signed_in ? 'Ready' : 'Auth') : 'Off'}</span>
+        </div>
       </div>
       <div class="muted mt">${esc(a.detail || a.role)}</div>
     </div>`).join('');
 
-  $('taskList').innerHTML = (tk.tasks || []).length ? tk.tasks.slice(0, 12).map((t) => `
+  const curAcc = $('taskAccount').value;
+  $('taskAccount').innerHTML = `<option value="">Auto Failover Pool</option>` + (pl.accounts || []).map((a) =>
+    `<option value="${esc(a.id)}">${esc(a.provider)} · ${esc(a.label)} (${esc(a.status)})</option>`).join('');
+  if (curAcc) $('taskAccount').value = curAcc;
+
+  const scheds = sc.schedules || [];
+  $('schedList').innerHTML = scheds.length ? scheds.map((s) => `
     <div class="tile mt">
       <div class="row between">
-        <span><strong>${esc(t.agent)}</strong> · ${esc(t.id)}</span>
-        <span class="pill ${t.status === 'done' ? 'ok' : t.status === 'running' ? 'warn' : 'bad'}">${esc(t.status)}</span>
+        <strong>${esc(s.name)} (${esc(s.agent)} / ${s.interval_minutes}m)</strong>
+        <span class="pill ${s.enabled ? 'ok' : 'warn'}">${s.enabled ? 'Active' : 'Paused'} · #${s.run_count || 0}</span>
+      </div>
+      <div class="muted mt">${esc(s.prompt)}</div>
+      <div class="row mt">
+        <button class="sec sm" onclick="runSchedule('${esc(s.id)}')">Run Now</button>
+        <button class="sec sm" onclick="removeSchedule('${esc(s.id)}')">Delete</button>
+      </div>
+    </div>`).join('') : '<div class="muted">No 24/7 schedules yet.</div>';
+
+  $('taskList').innerHTML = (tk.tasks || []).length ? tk.tasks.slice(0, 15).map((t) => `
+    <div class="tile mt">
+      <div class="row between">
+        <span><strong>${esc(t.agent)}</strong>${t.role === 'boss' ? ' ★' : ''} · ${esc(t.id)}</span>
+        <div>
+          ${t.account_id ? `<span class="pill">${esc(t.account_label || t.account_id)}</span>` : ''}
+          ${t.failovers ? `<span class="pill warn">Failover x${t.failovers}</span>` : ''}
+          <span class="pill ${t.status === 'done' ? 'ok' : (t.status === 'running' || t.status === 'queued') ? 'warn' : 'bad'}">${esc(t.status)}</span>
+        </div>
       </div>
       <div class="muted mt">${esc(t.prompt)}</div>
-      ${t.output ? `<pre>${esc(t.output)}</pre>` : ''}
-      ${t.status === 'running' ? `<button class="warn sm mt" onclick="abortTask('${esc(t.id)}')">Abort</button>` : ''}
+      ${t.output ? `<pre>${esc(t.output.slice(-3000))}</pre>` : ''}
+      ${(t.status === 'running' || t.status === 'queued') ? `<button class="warn sm mt" onclick="abortTask('${esc(t.id)}')">Abort</button>` : ''}
     </div>`).join('') : '<div class="muted">No tasks yet.</div>';
 }
 
 window.abortTask = async (id) => {
   await api('/api/demon/tasks/abort', { method: 'POST', body: JSON.stringify({ id }) });
+  refreshAgents();
+};
+
+window.runSchedule = async (id) => {
+  await api('/api/demon/schedules/run', { method: 'POST', body: JSON.stringify({ id }) });
+  refreshAgents();
+};
+
+window.removeSchedule = async (id) => {
+  await api('/api/demon/schedules/remove', { method: 'POST', body: JSON.stringify({ id }) });
   refreshAgents();
 };
 
@@ -148,7 +260,7 @@ window.quickCompute = async (id) => {
       task: $('computeTask').value || 'manual-run',
       source_url: $('computeSourceUrl').value.trim(),
       drive_dest: $('computeDriveDest').value.trim() || 'daily',
-      chunk_size_mb: $('computeChunkMB').value.trim() || '25',
+      chunk_size_mb: $('computeChunkMB').value.trim() || '0',
       command: $('computeCommand').value.trim()
     })
   });
@@ -177,7 +289,7 @@ async function refreshCluster() {
     </div>
     <div class="tile mt">
       <div class="row between"><strong>VM-2 (Clone / Canary)</strong><span class="pill ${v2.online ? 'ok' : (v2.configured ? 'bad' : 'warn')}">${v2.online ? 'Online' : (v2.configured ? 'Offline' : 'Not Configured')}</span></div>
-      <div class="muted mt">${v2.configured ? esc(v2.host + ':' + v2.port) : 'Set VM2_HOST in /etc/demon/secrets.env'}</div>
+      <div class="muted mt">${v2.configured ? esc(v2.host + ':' + v2.port) : 'Single-VM GCP mode: Set VM2_HOST only if using a canary clone VM'}</div>
     </div>
     ${c.last_log ? `<pre>${esc(c.last_log)}</pre>` : ''}`;
 }
@@ -192,7 +304,7 @@ async function refreshDrive() {
   const modeLabel = st.mode === 'api' ? 'API Mode (Zero VM Egress)' : (d.mounted ? 'Mounted' : 'Not Mounted');
   $('driveStats').innerHTML = `
     <div class="tile">
-      <div class="row between"><strong>5TB Google Drive</strong><span class="pill ${d.mounted ? 'ok' : 'warn'}">${modeLabel}</span></div>
+      <div class="row between"><strong>5TB Google Drive</strong><span class="pill ${d.mounted || st.mode === 'api' ? 'ok' : 'warn'}">${modeLabel}</span></div>
       <div class="muted mt">Free: ${fmtBytes(d.free_bytes)} / ${fmtBytes(d.total_bytes)} · Remote: ${esc(st.rclone?.remote || d.path)}</div>
     </div>
     <div class="tile mt">
@@ -214,14 +326,36 @@ window.openDriveDir = (name) => {
   refreshDrive();
 };
 
-async function refreshAgyAuth() {
-  const st = await api('/api/agy/accounts');
+async function refreshPoolAndAuth() {
+  const [pl, st] = await Promise.all([api('/api/demon/pool'), api('/api/agy/accounts')]);
+  const sum = pl.summary || {};
+  $('poolSummaryRow').innerHTML = Object.keys(sum).length ? Object.entries(sum).map(([prov, s]) =>
+    `<span class="pill ${s.ready > 0 ? 'ok' : 'warn'}">${esc(prov)}: ${s.ready}/${s.total} ready</span>`).join('')
+    : '<span class="muted">No pooled accounts added yet. Import AGY or add API keys below.</span>';
+
+  const accs = pl.accounts || [];
+  $('poolList').innerHTML = accs.map((a) => `
+    <div class="tile mt">
+      <div class="row between">
+        <span><strong>${esc(a.provider)}</strong> · ${esc(a.label)}</span>
+        <div>
+          <span class="pill ${a.status === 'ready' ? 'ok' : a.status === 'cooldown' ? 'warn' : 'bad'}">${a.status === 'cooldown' ? `Cooldown ${Math.ceil(a.cooldown_left_sec / 60)}m` : esc(a.status)}</span>
+        </div>
+      </div>
+      <div class="muted mt">OK: ${a.success_count || 0} · Quota Hits: ${a.quota_hits || 0}${a.secret_masked ? ' · Key: ' + esc(a.secret_masked) : ''}${a.model ? ' · Model: ' + esc(a.model) : ''}</div>
+      ${a.last_error ? `<div class="muted mt" style="color:var(--warn)">${esc(a.last_error)}</div>` : ''}
+      <div class="row mt">
+        ${a.status === 'cooldown' ? `<button class="sec sm" onclick="resetPool('${esc(a.id)}')">Unblock</button>` : ''}
+        <button class="sec sm" onclick="removePool('${esc(a.id)}')">Remove</button>
+      </div>
+    </div>`).join('');
+
   const cur = st.current || {};
   const list = st.accounts || [];
   $('agyAccountsView').innerHTML = `
     <div class="tile">
       <div class="row between">
-        <strong>Active: ${cur.signedIn ? esc(cur.email || 'Signed In') : 'Not Signed In'}</strong>
+        <strong>Active AGY: ${cur.signedIn ? esc(cur.email || 'Signed In') : 'Not Signed In'}</strong>
         <span class="pill ${cur.signedIn ? 'ok' : 'bad'}">${cur.signedIn ? 'Active' : 'Signed Out'}</span>
       </div>
     </div>
@@ -232,21 +366,32 @@ async function refreshAgyAuth() {
       </div>`).join('')}`;
 }
 
+window.resetPool = async (id) => {
+  await api('/api/demon/pool/reset-cooldown', { method: 'POST', body: JSON.stringify({ id }) });
+  refreshPoolAndAuth();
+};
+
+window.removePool = async (id) => {
+  await api('/api/demon/pool/remove', { method: 'POST', body: JSON.stringify({ id }) });
+  refreshPoolAndAuth();
+};
+
 window.switchAgy = async (email) => {
   $('agyAuthMsg').textContent = 'Switching account & restarting hub...';
   const res = await api('/api/agy/accounts/switch', { method: 'POST', body: JSON.stringify({ email, saveCurrent: true, restartHub: true }) });
   $('agyAuthMsg').textContent = res.success ? `Switched to ${email}` : (res.error || 'Failed');
-  refreshAgyAuth();
+  refreshPoolAndAuth();
 };
 
 async function refreshAll() {
   if (!token) return;
   try {
     if (activeTab === 'agents') await refreshAgents();
+    if (activeTab === 'logs') renderLogs();
     if (activeTab === 'repos') await refreshRepos();
     if (activeTab === 'cluster') await refreshCluster();
     if (activeTab === 'drive') await refreshDrive();
-    if (activeTab === 'auth') await refreshAgyAuth();
+    if (activeTab === 'auth') await refreshPoolAndAuth();
   } catch (e) {}
 }
 
@@ -263,17 +408,85 @@ $('loginBtn').onclick = () => unlockApp($('tokenInput').value);
 $('refreshBtn').onclick = refreshAll;
 $('logoutAppBtn').onclick = () => lockApp('Locked.');
 
+$('saveBossBtn').onclick = async () => {
+  $('bossMsg').textContent = 'Saving...';
+  const res = await api('/api/demon/boss', {
+    method: 'POST',
+    body: JSON.stringify({
+      boss_agent: $('bossAgent').value,
+      boss_model: $('bossModel').value.trim(),
+      max_parallel: parseInt($('bossMaxParallel').value || '3', 10),
+      auto_failover: $('bossAutoFailover').checked,
+      autonomous_mission: $('bossMission').value.trim()
+    })
+  });
+  $('bossMsg').textContent = res.success ? `Boss saved: ${res.boss.boss_agent}` : (res.error || 'Failed');
+  refreshAgents();
+};
+
 $('runTaskBtn').onclick = async () => {
   const prompt = $('taskPrompt').value.trim();
   if (!prompt) return;
   $('taskMsg').textContent = 'Starting...';
   const res = await api('/api/demon/tasks', {
     method: 'POST',
-    body: JSON.stringify({ agent: $('taskAgent').value, repo: $('taskRepo').value, prompt })
+    body: JSON.stringify({
+      agent: $('taskAgent').value,
+      account_id: $('taskAccount').value,
+      repo: $('taskRepo').value,
+      model: $('taskModel').value.trim(),
+      prompt
+    })
   });
-  $('taskMsg').textContent = res.success ? `Running ${res.task.id}` : (res.error || 'Error');
+  $('taskMsg').textContent = res.success ? `Queued ${res.task.id} (${res.task.agent})` : (res.error || 'Error');
   if (res.success) $('taskPrompt').value = '';
   refreshAgents();
+};
+
+$('runBatchBtn').onclick = async () => {
+  const prompt = $('taskPrompt').value.trim();
+  if (!prompt) return;
+  const targets = Array.from(document.querySelectorAll('.batch-ag:checked')).map((el) => el.value);
+  if (!targets.length) { $('taskMsg').textContent = 'Select at least 1 subagent'; return; }
+  $('taskMsg').textContent = `Launching ${targets.length} parallel tasks...`;
+  const res = await api('/api/demon/tasks/batch', {
+    method: 'POST',
+    body: JSON.stringify({
+      tasks: targets.map((ag) => ({ agent: ag, repo: $('taskRepo').value, model: $('taskModel').value.trim(), prompt }))
+    })
+  });
+  $('taskMsg').textContent = res.success ? `Launched ${res.tasks.length} parallel tasks` : (res.error || 'Batch failed');
+  if (res.success) $('taskPrompt').value = '';
+  refreshAgents();
+};
+
+$('addSchedBtn').onclick = async () => {
+  const prompt = $('schedPrompt').value.trim();
+  if (!prompt) return;
+  const res = await api('/api/demon/schedules/upsert', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: $('schedName').value.trim() || '24/7 Mission',
+      agent: $('schedAgent').value,
+      interval_minutes: parseInt($('schedInterval').value || '60', 10),
+      prompt,
+      enabled: true
+    })
+  });
+  if (res.success) { $('schedName').value = ''; $('schedPrompt').value = ''; }
+  refreshAgents();
+};
+
+$('logFilter').onchange = renderLogs;
+$('clearLogBtn').onclick = () => { logBuffer = []; renderLogs(); };
+$('tailJournalBtn').onclick = async () => {
+  const res = await api('/api/demon/logs/recent?limit=100&systemd=1');
+  if (Array.isArray(res.systemd) && res.systemd.length) {
+    $('logConsole').textContent = res.systemd.join('\n');
+  } else {
+    logBuffer = res.logs || [];
+    renderLogs();
+  }
 };
 
 $('ctxBtn').onclick = async () => {
@@ -283,7 +496,7 @@ $('ctxBtn').onclick = async () => {
 
 $('dispatchBtn').onclick = async () => {
   $('computeOut').classList.remove('hidden');
-  $('computeOut').textContent = 'Dispatching Direct-to-Drive GitHub workflow...';
+  $('computeOut').textContent = 'Dispatching GitHub workflow...';
   const res = await api('/api/demon/compute/dispatch', {
     method: 'POST',
     body: JSON.stringify({
@@ -292,7 +505,7 @@ $('dispatchBtn').onclick = async () => {
       task: $('computeTask').value.trim() || 'daily-job',
       source_url: $('computeSourceUrl').value.trim(),
       drive_dest: $('computeDriveDest').value.trim() || 'daily',
-      chunk_size_mb: $('computeChunkMB').value.trim() || '25',
+      chunk_size_mb: $('computeChunkMB').value.trim() || '0',
       command: $('computeCommand').value.trim()
     })
   });
@@ -308,6 +521,40 @@ $('syncSecretsBtn').onclick = async () => {
   $('computeOut').textContent = JSON.stringify(res, null, 2);
 };
 
+$('resetCooldownBtn').onclick = async () => {
+  await api('/api/demon/pool/reset-cooldown', { method: 'POST', body: '{}' });
+  refreshPoolAndAuth();
+};
+$('captureLocalBtn').onclick = async () => {
+  const res = await api('/api/demon/pool/capture', { method: 'POST', body: '{}' });
+  $('poolMsg').textContent = `Captured ${res.captured || 0} local credential(s).`;
+  refreshPoolAndAuth();
+};
+$('syncAgyPoolBtn').onclick = async () => {
+  const res = await api('/api/demon/pool/import-agy', { method: 'POST', body: '{}' });
+  $('poolMsg').textContent = `Synced ${res.imported || 0} AGY account(s) into pool.`;
+  refreshPoolAndAuth();
+};
+$('addPoolBtn').onclick = async () => {
+  const raw = $('poolSecretInput').value.trim();
+  const body = {
+    provider: $('poolProvider').value,
+    label: $('poolLabel').value.trim(),
+    email: $('poolEmail').value.trim(),
+    model: $('poolModel').value.trim(),
+    priority: parseInt($('poolPriority').value || '10', 10),
+    env_key_name: $('poolEnvKey').value.trim(),
+    enabled: true
+  };
+  if (raw.startsWith('{')) body.token_text = raw;
+  else body.api_key = raw;
+
+  const res = await api('/api/demon/pool/upsert', { method: 'POST', body: JSON.stringify(body) });
+  $('poolMsg').textContent = res.success ? `Saved ${res.account.id} (${res.account.status})` : (res.error || 'Failed');
+  if (res.success) { $('poolSecretInput').value = ''; $('poolLabel').value = ''; }
+  refreshPoolAndAuth();
+};
+
 $('cloneSyncBtn').onclick = async () => {
   $('clusterOut').classList.remove('hidden');
   $('clusterOut').textContent = 'Syncing branch to VM-2...';
@@ -315,15 +562,13 @@ $('cloneSyncBtn').onclick = async () => {
   $('clusterOut').textContent = JSON.stringify(res, null, 2);
   refreshCluster();
 };
-
 $('upgradeBtn').onclick = async () => {
-  if (!confirm('Stage latest build on VM-2 canary and promote to VM-1?')) return;
+  if (!confirm('Download latest build, canary-check, swap binary, and restart VM-1?')) return;
   $('clusterOut').classList.remove('hidden');
-  $('clusterOut').textContent = 'Downloading artifact & testing on VM-2...';
+  $('clusterOut').textContent = 'Upgrading DEAMON...';
   const res = await api('/api/demon/cluster/upgrade', { method: 'POST', body: '{}' });
   $('clusterOut').textContent = JSON.stringify(res, null, 2);
 };
-
 $('rollbackBtn').onclick = async () => {
   if (!confirm('Rollback VM-1 to previous binary?')) return;
   const res = await api('/api/demon/cluster/rollback', { method: 'POST' });
@@ -340,24 +585,25 @@ $('driveRootBtn').onclick = () => { drivePath = ''; refreshDrive(); };
 
 $('agySaveBtn').onclick = async () => {
   const res = await api('/api/agy/accounts/save', { method: 'POST', body: '{}' });
-  $('agyAuthMsg').textContent = res.success ? 'Saved current AGY login.' : (res.error || 'Failed');
-  refreshAgyAuth();
+  $('agyAuthMsg').textContent = res.success ? 'Saved current AGY login & synced pool.' : (res.error || 'Failed');
+  refreshPoolAndAuth();
 };
 $('agyClearBtn').onclick = async () => {
   const res = await api('/api/agy/accounts/clear', { method: 'POST', body: JSON.stringify({ saveCurrent: true }) });
   $('agyAuthMsg').textContent = res.success ? 'Cleared active login locally.' : (res.error || 'Failed');
-  refreshAgyAuth();
+  refreshPoolAndAuth();
 };
 $('agyImportBtn').onclick = async () => {
-  $('agyAuthMsg').textContent = 'Importing token and restarting AGY hub...';
+  $('agyAuthMsg').textContent = 'Importing token and syncing pool...';
   try {
     const parsed = JSON.parse($('agyTokenJson').value);
     const res = await api('/api/agy/accounts/import', {
       method: 'POST',
       body: JSON.stringify({ token: parsed, restartHub: true, force: true })
     });
-    $('agyAuthMsg').textContent = res.success ? `Imported & signed in as ${res.current?.email || 'account'}!` : (res.error || 'Import failed');
-    refreshAgyAuth();
+    if (res.success) await api('/api/demon/pool/import-agy', { method: 'POST', body: '{}' });
+    $('agyAuthMsg').textContent = res.success ? `Imported & pooled ${res.current?.email || 'account'}!` : (res.error || 'Import failed');
+    refreshPoolAndAuth();
   } catch (e) {
     $('agyAuthMsg').textContent = 'Invalid JSON pasted.';
   }
@@ -369,19 +615,20 @@ $('agyStartOauthBtn').onclick = async () => {
   if (link) {
     $('agyOauthLink').href = link;
     $('agyOauthLink').classList.remove('hidden');
-    $('agyAuthMsg').textContent = 'Tap "2. Open Google Sign-In", login, then copy the localhost URL after redirect.';
+    $('agyAuthMsg').textContent = 'Tap Open Sign-In, login, then paste localhost URL below.';
   } else {
-    $('agyAuthMsg').textContent = 'Login started; click Sync or wait 2s if link not ready yet.';
+    $('agyAuthMsg').textContent = 'Login started; click Sync if link not ready yet.';
   }
 };
 $('agyFinishOauthBtn').onclick = async () => {
-  $('agyAuthMsg').textContent = 'Forwarding callback to VM-1 hub...';
+  $('agyAuthMsg').textContent = 'Completing AGY login...';
   const res = await api('/api/auth/forward-callback', {
     method: 'POST',
     body: JSON.stringify({ url: $('agyCallbackUrl').value.trim() })
   });
-  $('agyAuthMsg').textContent = res.success ? 'AGY Sign-In completed!' : (res.error || 'Callback failed');
-  refreshAgyAuth();
+  if (res.success) await api('/api/demon/pool/import-agy', { method: 'POST', body: '{}' });
+  $('agyAuthMsg').textContent = res.success ? 'AGY Sign-In completed & pooled!' : (res.error || 'Callback failed');
+  refreshPoolAndAuth();
 };
 
 if (token) {
@@ -389,4 +636,4 @@ if (token) {
 }
 pollTimer = setInterval(() => {
   if (token && (activeTab === 'agents' || activeTab === 'cluster')) refreshAll();
-}, 8000);
+}, 5000);

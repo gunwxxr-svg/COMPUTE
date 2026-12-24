@@ -26,15 +26,18 @@ import (
 	"demon-agent/pkg/codex"
 	"demon-agent/pkg/compute"
 	"demon-agent/pkg/config"
+	"demon-agent/pkg/demonctl"
 	"demon-agent/pkg/devicelink"
 	"demon-agent/pkg/dsh"
 	"demon-agent/pkg/handlers"
 	"demon-agent/pkg/headless"
 	"demon-agent/pkg/hub"
+	"demon-agent/pkg/logs"
 	"demon-agent/pkg/memory"
 	"demon-agent/pkg/opencode"
 	"demon-agent/pkg/orchestrator"
 	"demon-agent/pkg/plugins"
+	"demon-agent/pkg/pool"
 	"demon-agent/pkg/pwa"
 	"demon-agent/pkg/repos"
 	"demon-agent/pkg/runlog"
@@ -94,6 +97,7 @@ Flags:
   --link-tcp                Permit authenticated TCP fallback with --link-identity
   --link-bind <ip:port>     Separate explicit UDP endpoint (required for managed roles)
   --mode-json               Report validated mode and version without starting services
+  --ctl <cmd> [args...]     Run DEAMON Boss/Pool/Compute/Schedule CLI control command
   -h, --help                Show help documentation`)
 }
 
@@ -181,6 +185,9 @@ func earlyMode(args []string) string {
 	if len(args) > 0 && args[0] == "--link-admin" {
 		return "link-admin"
 	}
+	if len(args) > 0 && args[0] == "--ctl" {
+		return "ctl"
+	}
 	return ""
 }
 
@@ -191,6 +198,8 @@ func main() {
 		os.Exit(devicelink.Console(args[1:]))
 	case "link-admin":
 		os.Exit(devicelink.Admin(args[1:]))
+	case "ctl":
+		os.Exit(demonctl.Run(args[1:]))
 	}
 	options, bridgeArgs, err := devicelink.Parse(args, os.Getenv("BIND"), os.Getenv("PORT"))
 	if err != nil {
@@ -649,7 +658,11 @@ func run(options devicelink.Options, args []string) int {
 	}
 	mux.Handle("/api/agent-skills/", agentSkills)
 
-	// DEAMON Super-Agent Control Plane (20 repos, GitHub compute, 2-VM cluster, 5TB Drive, Self-Awareness, Orchestrator)
+	// DEAMON Super-Agent Control Plane (Logs, Pool, Boss, 24/7 Scheduler, 20 repos, GitHub compute, 2-VM cluster, 5TB Drive, Self-Awareness)
+	logHub := logs.NewHub(500)
+	poolMgr := pool.NewManager(cfg.HomeDir, logHub)
+	_, _ = poolMgr.ImportExistingAGY()
+
 	repoMgr := repos.NewManager(cfg.HomeDir, cfg.WorkspaceDir)
 	computeMgr := compute.NewManager(cfg.HomeDir, repoMgr)
 	clusterMgr := cluster.NewManager(cfg.HomeDir, repoMgr)
@@ -675,8 +688,41 @@ func run(options devicelink.Options, args []string) int {
 			"dsh":      noDsh,
 		},
 	)
+	orchMgr.Pool = poolMgr
+	orchMgr.Logs = logHub
+	orchMgr.Port = cfg.Port
+	orchMgr.SecToken = secToken
+
+	selfAwareMgr.ExtraContext = func() string {
+		boss := orchMgr.GetBossConfig()
+		scheds, _ := orchMgr.LoadSchedules()
+		summary := poolMgr.Summary()
+		var eb strings.Builder
+		eb.WriteString("## Active Boss, Quota Pool & 24/7 Scheduler\n")
+		eb.WriteString(fmt.Sprintf("- **Selected Main Boss:** `%s` (model=%q, auto_failover=%v, max_parallel=%d)\n",
+			boss.BossAgent, boss.BossModel, boss.AutoFailover, boss.MaxParallel))
+		if boss.AutonomousMission != "" {
+			eb.WriteString(fmt.Sprintf("- **Standing 24/7 Mission:** %s\n", boss.AutonomousMission))
+		}
+		for prov, st := range summary {
+			eb.WriteString(fmt.Sprintf("- **Pool `%s`:** %d ready / %d total (%d cooldown)\n", prov, st["ready"], st["total"], st["cooldown"]))
+		}
+		eb.WriteString(fmt.Sprintf("- **24/7 Autonomous Schedules:** %d saved\n", len(scheds)))
+		return eb.String()
+	}
 	_, _ = selfAwareMgr.SyncFile()
 
+	stopScheduler := orchMgr.StartScheduler()
+	defer stopScheduler()
+	logHub.Emit("INFO", "system", "", fmt.Sprintf("DEAMON online (port=%s, boss=%s)", cfg.Port, orchMgr.GetBossConfig().BossAgent))
+
+	mux.Handle("/api/demon/logs", logHub)
+	mux.Handle("/api/demon/logs/", logHub)
+	mux.Handle("/api/demon/pool", poolMgr)
+	mux.Handle("/api/demon/pool/", poolMgr)
+	mux.HandleFunc("/api/demon/boss", orchMgr.ServeBoss)
+	mux.HandleFunc("/api/demon/schedules", orchMgr.ServeSchedules)
+	mux.HandleFunc("/api/demon/schedules/", orchMgr.ServeSchedules)
 	mux.Handle("/api/demon/repos", repoMgr)
 	mux.Handle("/api/demon/repos/", repoMgr)
 	mux.Handle("/api/demon/compute/", computeMgr)

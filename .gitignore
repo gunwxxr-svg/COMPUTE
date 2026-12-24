@@ -24,6 +24,6 @@ rclone.conf
 .demon_bridge/
 .gemini/
 .claude/
-logs/
+/logs/
 .ide/
 

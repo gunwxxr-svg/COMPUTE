@@ -97,17 +97,16 @@ rclone about gdrive:
 
 ---
 
-## Step 6: Launch Mobile PWA (`< 200 KB`) & Trigger 20–30 MB Chunked Drive Jobs
+## Step 6: Launch Mobile PWA (`< 200 KB`), Select Main Boss & Pool Your Accounts
 
-1. Start encrypted Cloudflare Tunnel (in `tmux` or a permanent named tunnel service):
-   ```bash
-   tmux new -s tunnel 'cloudflared tunnel --url http://127.0.0.1:1234'
-   ```
+1. **Permanent 24/7 Tunnel (Recommended) or Quick Tunnel:**
+   - **24/7 Auto-Restart Named Tunnel:** Configure `infra/cloudflared-config.example.yml` -> `/etc/cloudflared/config.yml` and run `sudo cloudflared service install` so your HTTPS domain never changes even after VM maintenance reboots.
+   - **Quick test tunnel:** `tmux new -s tunnel 'cloudflared tunnel --url http://127.0.0.1:1234'`
 2. Open `https://<tunnel-url>/app/` on your phone → unlock with `DEMON_TOKEN` → **Install App / Add to Home Screen**.
-3. Go to **20 Repos** tab:
-   - Leave **Auto Round-Robin Worker** selected (or pick `acct1`/`acct2`/`acct3`)
-   - Paste a **Direct URL** (or custom processing command creating files in `$DEMON_WORK_DIR`)
-   - Set **Chunk MB = `25`** (20–30 MB chunks) and **Drive folder = `daily`**
-   - Tap **Dispatch Direct-to-Drive** → GitHub Actions runs it and uploads directly to `gdrive:DEAMON/daily/` without touching GCP VM bandwidth!
+3. **Select Main Boss & Pool 5–10+ Accounts:**
+   - In **Boss** tab: pick your Main Boss (`opencode`, `agy`, `claude`, `codex`, `dsh`, or `auto`), check **Auto-Failover**, set **Parallel** limit, and optionally add a standing **24/7 Scheduler** mission.
+   - In **Pool** tab: add 5–10+ keys/tokens across providers (`opencode`, `agy`, `claude`, `codex`, `dsh`) — AGY logins auto-sync into the failover pool, and quota hits rotate automatically across healthy accounts.
+4. **Repos / Cloud Compute (`Split MB = 0` = No Forced Limit):**
+   - Keep **Split MB = `0`** for normal full uploads/automation; only set a split size (e.g. `25`) if you explicitly want huge media files chunked before `rclone move`.
 
-> **Self-Upgrade Note (Without VM-2):** When DEAMON pushes changes to branch `Deamon`, GitHub Actions builds and tests (`go test ./...`) in the cloud; tapping **Canary Self-Upgrade** in the **2-VM** tab downloads the verified build, checks `--mode-json`, backs up `/opt/demon/demon.prev`, and restarts cleanly!
+> **Self-Upgrade Note:** DEAMON Boss (`$DEMON_BIN --ctl upgrade`) or the **VM** tab downloads verified GitHub Actions builds, checks `--mode-json`, backs up `/opt/demon/demon.prev`, swaps atomically, and restarts cleanly via `systemd`!

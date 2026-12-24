@@ -30,6 +30,7 @@ type Manager struct {
 	Repos        *repos.Manager
 	Cluster      *cluster.Manager
 	Storage      *storage.Manager
+	ExtraContext func() string
 }
 
 // NewManager creates a self-awareness context manager.
@@ -66,6 +67,14 @@ func (m *Manager) BuildContext() string {
 		b.WriteString(fmt.Sprintf("- **VM-2 Clone Peer:** `%s`\n", vm2))
 	} else {
 		b.WriteString("- **VM-2 Clone Peer:** not yet configured (`VM2_HOST` unset)\n")
+	}
+
+	if m.ExtraContext != nil {
+		if extra := strings.TrimSpace(m.ExtraContext()); extra != "" {
+			b.WriteString("\n")
+			b.WriteString(extra)
+			b.WriteString("\n")
+		}
 	}
 
 	if m.Repos != nil {
