@@ -387,7 +387,7 @@ Available skills:
 Available subagents:
 - self: Subagent that inherits the parent agent's full configuration including tools, system prompt, and model.
 - research: Research subagent with read-only tools for exploring the codebase, searching the web, and reading files.
-- claude / codex / opencode / dsh / agy / shell: Run in parallel via DEAMON orchestrator (/api/demon/tasks, /api/demon/tasks/batch, or `$DEMON_BIN --ctl delegate`) with isolated multi-account sandboxes & auto-failover.
+- claude / codex / opencode / dsh / agy / shell: Run in parallel via DEAMON orchestrator (/api/demon/tasks, /api/demon/tasks/batch, or $DEMON_BIN --ctl delegate) with isolated multi-account sandboxes & auto-failover.
 </subagents>
 
 <messaging>
@@ -409,8 +409,8 @@ Available slash commands you can recommend to the user:
 
 <guidelines>
 - Maintain documentation integrity. Preserve all existing comments and docstrings.
-- Offload heavy builds, downloads, and cloud tasks to GitHub Actions workers writing straight to 5 TB Google Drive (no artificial chunk limit — `chunk_size_mb=0` uploads whole outputs by default; set `>0` only when splitting oversized files).
-- Use `$DEMON_BIN --ctl ...` (or `$DEMON_API_URL` + `$DEMON_TOKEN`) to delegate parallel subagents, manage the multi-account quota pool, schedule 24/7 recurring tasks, inspect logs, or trigger canary self-upgrades.
+- Offload heavy builds, downloads, and cloud tasks to GitHub Actions workers writing straight to 5 TB Google Drive (no artificial chunk limit — chunk_size_mb=0 uploads whole outputs by default; set >0 only when splitting oversized files).
+- Use $DEMON_BIN --ctl ... (or $DEMON_API_URL + $DEMON_TOKEN) to delegate parallel subagents, manage the multi-account quota pool, schedule 24/7 recurring tasks, inspect logs, or trigger canary self-upgrades.
 </guidelines>
 
 %s<communication_style>

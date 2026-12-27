@@ -33,17 +33,18 @@ func Handler(homeDir string) http.Handler {
 			return
 		}
 		rel := strings.TrimPrefix(r.URL.Path, "/app/")
-		if rel == "" {
-			rel = "index.html"
+		overrideRel := rel
+		if overrideRel == "" {
+			overrideRel = "index.html"
 		}
-		if rel == "sw.js" {
+		if overrideRel == "sw.js" {
 			w.Header().Set("Service-Worker-Allowed", "/app/")
 		}
 		w.Header().Set("Cache-Control", "no-cache")
 
 		// Allow live hot-patch overrides if DEAMON upgrades PWA files on disk.
 		if overrideDir != "" {
-			clean := filepath.Clean("/" + rel)
+			clean := filepath.Clean("/" + overrideRel)
 			candidate := filepath.Join(overrideDir, clean)
 			if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
 				http.ServeFile(w, r, candidate)
@@ -51,9 +52,13 @@ func Handler(homeDir string) http.Handler {
 			}
 		}
 
+		fsPath := "/" + rel
+		if rel == "index.html" {
+			fsPath = "/"
+		}
 		clone := *r
 		u := *r.URL
-		u.Path = "/" + rel
+		u.Path = fsPath
 		clone.URL = &u
 		embeddedFS.ServeHTTP(w, &clone)
 	})

@@ -189,10 +189,11 @@ func (m *Manager) ListAgents() []AgentInfo {
 	opencodePath, opencodeOK := m.resolveBin("opencode")
 	dshPath, dshOK := m.resolveBin("dsh")
 
-	bashPath, bashOK := exec.LookPath("bash")
-	if !bashOK {
-		bashPath, bashOK = exec.LookPath("sh")
+	bashPath, bashErr := exec.LookPath("bash")
+	if bashErr != nil {
+		bashPath, bashErr = exec.LookPath("sh")
 	}
+	bashOK := bashErr == nil
 
 	agyPool := poolSummary["agy"]
 	ocPool := poolSummary["opencode"]
