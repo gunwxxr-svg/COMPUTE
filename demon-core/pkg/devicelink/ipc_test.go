@@ -82,7 +82,7 @@ func (c *client) send(cap, op byte, data []byte) {
 
 func TestIPCSharedV1(t *testing.T) {
 	c := newClient(t)
-	fixture, err := os.ReadFile("../../../app/src/test/resources/devicelink/link-v1.hex")
+	fixture, err := os.ReadFile("testdata/link-v1.hex")
 	if err != nil {
 		t.Fatal(err)
 	}
