@@ -13,10 +13,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// BossConfig controls which AI agent acts as DEAMON's Main Boss, failover policy, and concurrency.
+// BossConfig controls which AI agent acts as DEAMON's Main Boss, Small Worker Subagent, failover policy, and concurrency.
 type BossConfig struct {
-	BossAgent         string `json:"boss_agent"`                    // auto | opencode | agy | claude | codex | dsh | shell
-	BossModel         string `json:"boss_model,omitempty"`          // optional model override
+	BossAgent         string `json:"boss_agent"`                    // auto | claude | opencode | agy | codex | dsh | shell
+	BossModel         string `json:"boss_model,omitempty"`          // optional model override for Boss
+	WorkerAgent       string `json:"worker_agent,omitempty"`        // auto | opencode | codex | agy | dsh | shell (small/fast subagent)
+	WorkerModel       string `json:"worker_model,omitempty"`        // optional model override for small workers
 	AutoFailover      bool   `json:"auto_failover"`                 // switch account & retry on 429/quota
 	CooldownMinutes   int    `json:"cooldown_minutes"`              // minutes before retrying exhausted account
 	MaxFailovers      int    `json:"max_failovers"`                 // max account switches per task
@@ -29,7 +31,7 @@ type BossConfig struct {
 type Schedule struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
-	Agent           string `json:"agent"` // main or specific subagent
+	Agent           string `json:"agent"` // main, small, or specific subagent
 	Prompt          string `json:"prompt"`
 	Repo            string `json:"repo,omitempty"`
 	AccountID       string `json:"account_id,omitempty"`
@@ -61,6 +63,7 @@ type Report struct {
 func defaultBossConfig() BossConfig {
 	return BossConfig{
 		BossAgent:       "auto",
+		WorkerAgent:     "auto",
 		AutoFailover:    true,
 		CooldownMinutes: 15,
 		MaxFailovers:    6,
@@ -93,6 +96,9 @@ func (m *Manager) loadBossLocked() BossConfig {
 	if cfg.BossAgent == "" {
 		cfg.BossAgent = "auto"
 	}
+	if cfg.WorkerAgent == "" {
+		cfg.WorkerAgent = "auto"
+	}
 	if cfg.CooldownMinutes <= 0 {
 		cfg.CooldownMinutes = 15
 	}
@@ -105,7 +111,7 @@ func (m *Manager) loadBossLocked() BossConfig {
 	return cfg
 }
 
-// SetBossConfig validates and persists Main Boss preferences and updates parallel slots.
+// SetBossConfig validates and persists Main Boss + Worker Subagent preferences and updates parallel slots.
 func (m *Manager) SetBossConfig(in BossConfig) (BossConfig, error) {
 	in.BossAgent = strings.ToLower(strings.TrimSpace(in.BossAgent))
 	if in.BossAgent == "" || in.BossAgent == "main" {
@@ -115,6 +121,15 @@ func (m *Manager) SetBossConfig(in BossConfig) (BossConfig, error) {
 	case "auto", "opencode", "agy", "claude", "codex", "dsh", "shell":
 	default:
 		return BossConfig{}, fmt.Errorf("invalid boss_agent %q", in.BossAgent)
+	}
+	in.WorkerAgent = strings.ToLower(strings.TrimSpace(in.WorkerAgent))
+	if in.WorkerAgent == "" || in.WorkerAgent == "small" || in.WorkerAgent == "worker" {
+		in.WorkerAgent = "auto"
+	}
+	switch in.WorkerAgent {
+	case "auto", "opencode", "agy", "claude", "codex", "dsh", "shell":
+	default:
+		return BossConfig{}, fmt.Errorf("invalid worker_agent %q", in.WorkerAgent)
 	}
 	if in.CooldownMinutes <= 0 {
 		in.CooldownMinutes = 15
@@ -143,8 +158,8 @@ func (m *Manager) SetBossConfig(in BossConfig) (BossConfig, error) {
 	m.mu.Unlock()
 
 	if m.Logs != nil {
-		m.Logs.Emit("INFO", "boss", "", fmt.Sprintf("Main Boss set to %q (model=%q, auto_failover=%v, max_parallel=%d)",
-			in.BossAgent, in.BossModel, in.AutoFailover, in.MaxParallel))
+		m.Logs.Emit("INFO", "boss", "", fmt.Sprintf("Main Boss=%q Worker=%q (model=%q, auto_failover=%v, max_parallel=%d)",
+			in.BossAgent, in.WorkerAgent, in.BossModel, in.AutoFailover, in.MaxParallel))
 	}
 	if m.SelfAware != nil {
 		_, _ = m.SelfAware.SyncFile()
@@ -537,15 +552,20 @@ func (m *Manager) restoreSavedTasks() {
 func (m *Manager) ServeBoss(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		cfg := m.GetBossConfig()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"success": true,
-			"boss":    m.GetBossConfig(),
-			"agents":  m.ListAgents(),
+			"success":         true,
+			"boss":            cfg,
+			"resolved_boss":   m.pickMainAgent(cfg),
+			"resolved_worker": m.pickWorkerAgent(cfg),
+			"agents":          m.ListAgents(),
 		})
 	case http.MethodPost:
 		var req struct {
 			BossAgent         string `json:"boss_agent"`
 			BossModel         string `json:"boss_model"`
+			WorkerAgent       string `json:"worker_agent"`
+			WorkerModel       string `json:"worker_model"`
 			AutoFailover      *bool  `json:"auto_failover"`
 			CooldownMinutes   int    `json:"cooldown_minutes"`
 			MaxFailovers      int    `json:"max_failovers"`
@@ -560,7 +580,15 @@ func (m *Manager) ServeBoss(w http.ResponseWriter, r *http.Request) {
 		if req.BossAgent != "" {
 			cur.BossAgent = req.BossAgent
 		}
-		cur.BossModel = strings.TrimSpace(req.BossModel)
+		if req.BossModel != "" || req.BossAgent != "" {
+			cur.BossModel = strings.TrimSpace(req.BossModel)
+		}
+		if req.WorkerAgent != "" {
+			cur.WorkerAgent = req.WorkerAgent
+		}
+		if req.WorkerModel != "" || req.WorkerAgent != "" {
+			cur.WorkerModel = strings.TrimSpace(req.WorkerModel)
+		}
 		if req.AutoFailover != nil {
 			cur.AutoFailover = *req.AutoFailover
 		}
@@ -573,16 +601,20 @@ func (m *Manager) ServeBoss(w http.ResponseWriter, r *http.Request) {
 		if req.MaxParallel > 0 {
 			cur.MaxParallel = req.MaxParallel
 		}
-		cur.AutonomousMission = strings.TrimSpace(req.AutonomousMission)
+		if req.AutonomousMission != "" {
+			cur.AutonomousMission = strings.TrimSpace(req.AutonomousMission)
+		}
 		updated, err := m.SetBossConfig(cur)
 		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"success": true,
-			"boss":    updated,
-			"agents":  m.ListAgents(),
+			"success":         true,
+			"boss":            updated,
+			"resolved_boss":   m.pickMainAgent(updated),
+			"resolved_worker": m.pickWorkerAgent(updated),
+			"agents":          m.ListAgents(),
 		})
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"success": false, "error": "GET/POST only"})

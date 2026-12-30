@@ -112,9 +112,10 @@
       <footer class="composer-wrap">
         <div class="composer-meta">
           <select id="composeAgent" class="pill-select">
-            <option value="main">Boss (Auto-Delegate)</option>
-            <option value="opencode">Direct: OpenCode</option>
+            <option value="main">Big Boss (Auto-Delegate)</option>
+            <option value="small">Small Worker (Fast)</option>
             <option value="claude">Direct: Claude</option>
+            <option value="opencode">Direct: OpenCode</option>
             <option value="codex">Direct: Codex</option>
             <option value="agy">Direct: AGY</option>
             <option value="dsh">Direct: DeepSeek</option>
@@ -146,24 +147,36 @@
           <!-- SHEET: AGENTS & LOGINS -->
           <section id="sheet-agents" class="sheet-sec hidden">
             <div class="card">
-              <h3>Main Boss Engine &amp; Concurrency</h3>
+              <h3>Big Super-Boss &amp; Small Worker Hierarchy</h3>
               <div class="row gap-sm mt-sm">
-                <select id="bossAgent" style="flex:2">
-                  <option value="auto">Main Boss: Auto-Pick</option>
-                  <option value="opencode">Main Boss: OpenCode</option>
-                  <option value="agy">Main Boss: Antigravity (agy)</option>
-                  <option value="claude">Main Boss: Claude Code</option>
-                  <option value="codex">Main Boss: Codex</option>
-                  <option value="dsh">Main Boss: DeepSeek</option>
-                  <option value="shell">Main Boss: VM Shell</option>
+                <select id="bossAgent" style="flex:1" title="Big Super-Boss (Planner/Delegator)">
+                  <option value="auto">Big Boss: Auto (claude/agy)</option>
+                  <option value="claude">Big Boss: Claude Code</option>
+                  <option value="agy">Big Boss: Antigravity (agy)</option>
+                  <option value="opencode">Big Boss: OpenCode</option>
+                  <option value="codex">Big Boss: Codex</option>
+                  <option value="dsh">Big Boss: DeepSeek</option>
+                  <option value="shell">Big Boss: VM Shell</option>
                 </select>
-                <input id="bossMaxParallel" type="number" min="1" max="12" value="3" style="flex:1" title="Max parallel subagents">
+                <select id="workerAgent" style="flex:1" title="Small Worker (Fast Subagent)">
+                  <option value="auto">Small Worker: Auto (opencode/codex)</option>
+                  <option value="opencode">Small Worker: OpenCode</option>
+                  <option value="codex">Small Worker: Codex</option>
+                  <option value="agy">Small Worker: Antigravity (agy)</option>
+                  <option value="dsh">Small Worker: DeepSeek</option>
+                  <option value="claude">Small Worker: Claude Code</option>
+                  <option value="shell">Small Worker: VM Shell</option>
+                </select>
               </div>
-              <input id="bossModel" class="mt-sm" placeholder="Optional Boss model override">
+              <div class="row gap-sm mt-sm">
+                <input id="bossModel" class="mt-xs" placeholder="Optional Boss model override" style="flex:2">
+                <input id="bossMaxParallel" type="number" min="1" max="12" value="3" style="flex:0.7" title="Max parallel subagents">
+              </div>
+              <input id="workerModel" class="mt-sm" placeholder="Optional Small Worker model override">
               <input id="bossMission" class="mt-sm" placeholder="Standing 24/7 Mission (never-idle context)">
               <div class="row between mt-sm">
                 <label class="row gap-xs tiny"><input id="bossAutoFailover" type="checkbox" checked> Auto-Failover Quota Pool</label>
-                <button id="saveBossBtn" class="btn primary sm">Save Boss</button>
+                <button id="saveBossBtn" class="btn primary sm">Save Hierarchy</button>
               </div>
               <div id="bossMsg" class="tiny muted mt-xs"></div>
             </div>

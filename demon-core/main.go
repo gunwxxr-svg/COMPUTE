@@ -10,6 +10,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -894,7 +896,51 @@ func run(options devicelink.Options, args []string) int {
 	// WebSocket Endpoint: the only path that upgrades (the catch-all below never does)
 	mux.HandleFunc("/ws", wsHub.ServeWS)
 
+	// Single-Port AGY Hub Reverse Proxy (/hub/*, /connect-websocket, /exa.*) so Cloudflare Quick Tunnel
+	// or a single HTTPS reverse proxy exposes BOTH the bridge (:1234) and AGY Hub (:1235) cleanly.
+	hubTarget, _ := url.Parse("http://127.0.0.1:" + hubPort)
+	hubRP := httputil.NewSingleHostReverseProxy(hubTarget)
+	origDirector := hubRP.Director
+	hubRP.Director = func(req *http.Request) {
+		origDirector(req)
+		req.Host = hubTarget.Host
+		if strings.HasPrefix(req.URL.Path, "/hub/") {
+			req.URL.Path = strings.TrimPrefix(req.URL.Path, "/hub")
+		} else if req.URL.Path == "/hub" {
+			req.URL.Path = "/"
+		}
+		req.URL.RawPath = ""
+		req.Header.Del("X-Demon-Token")
+		req.Header.Del("Authorization")
+		if h.HubManager != nil {
+			targetHdr := framedHeader
+			if h.HubManager.NoPatch {
+				targetHdr = security.DefaultHeader
+			}
+			inVal := strings.TrimSpace(req.Header.Get(targetHdr))
+			if inVal == "" || inVal == "true" {
+				csrf := h.HubManager.CurrentCsrf()
+				if csrf == "" {
+					csrf = h.HubManager.FetchCsrfToken()
+				}
+				if csrf != "" {
+					req.Header.Set(targetHdr, csrf)
+				}
+			}
+		}
+	}
+	hubRP.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		http.Error(w, "AGY Hub unavailable: "+err.Error(), http.StatusBadGateway)
+	}
+	mux.Handle("/hub", hubRP)
+	mux.Handle("/hub/", hubRP)
+	mux.Handle("/connect-websocket", hubRP)
+
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/exa.") || strings.HasPrefix(r.URL.Path, "/connect-websocket") || strings.HasPrefix(r.URL.Path, "/hub") {
+			hubRP.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == "/" {
 			if strings.Contains(r.Header.Get("Accept"), "text/html") {
 				http.Redirect(w, r, "/app/", http.StatusFound)
@@ -923,11 +969,12 @@ func run(options devicelink.Options, args []string) int {
 	// 1. Prevents any API handler panic or crash from bringing down the Go server
 	// 2. Formats and prints truncated request payload, query params, and error details to stdout/log stream
 	recoveryHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Bypass recorder for WebSocket upgrade requests so Gorilla websocket can hijack directly
-		if strings.ToLower(r.Header.Get("Upgrade")) == "websocket" || r.URL.Path == "/ws" {
+		// Bypass recorder for WebSocket upgrade requests and streaming Hub RPCs so Hijack/Flush work directly
+		if strings.ToLower(r.Header.Get("Upgrade")) == "websocket" || r.URL.Path == "/ws" ||
+			strings.HasPrefix(r.URL.Path, "/connect-websocket") || strings.HasPrefix(r.URL.Path, "/hub") || strings.HasPrefix(r.URL.Path, "/exa.") {
 			defer func() {
 				if p := recover(); p != nil {
-					log.Printf("\033[1;31m[WS CRASH / PANIC RECOVERED] %s: %v\033[0m\n", r.URL.Path, p)
+					log.Printf("\033[1;31m[WS/PROXY CRASH RECOVERED] %s: %v\033[0m\n", r.URL.Path, p)
 					debug.PrintStack()
 				}
 			}()

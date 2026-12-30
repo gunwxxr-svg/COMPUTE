@@ -30,10 +30,12 @@ type AgentInfo struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Role      string `json:"role"`
+	Tier      string `json:"tier,omitempty"` // boss | worker | system
 	Installed bool   `json:"installed"`
 	Path      string `json:"path,omitempty"`
 	SignedIn  bool   `json:"signed_in"`
 	IsBoss    bool   `json:"is_boss,omitempty"`
+	IsWorker  bool   `json:"is_worker,omitempty"`
 	PoolReady int    `json:"pool_ready,omitempty"`
 	PoolTotal int    `json:"pool_total,omitempty"`
 	Detail    string `json:"detail,omitempty"`
@@ -162,10 +164,11 @@ func (m *Manager) hasAgyToken() bool {
 	return err == nil && len(strings.TrimSpace(string(raw))) > 10
 }
 
-// ListAgents returns status, Boss marker, and pooled quota counts for every backend.
+// ListAgents returns status, Big Boss vs Small Worker markers, and pooled quota counts for every backend.
 func (m *Manager) ListAgents() []AgentInfo {
 	boss := m.GetBossConfig()
 	resolvedBoss := m.pickMainAgent(boss)
+	resolvedWorker := m.pickWorkerAgent(boss)
 	var poolSummary map[string]map[string]int
 	if m.Pool != nil {
 		poolSummary = m.Pool.Summary()
@@ -210,41 +213,52 @@ func (m *Manager) ListAgents() []AgentInfo {
 	return []AgentInfo{
 		{
 			ID:        "main",
-			Name:      "DEAMON Boss (" + resolvedBoss + ")",
-			Role:      "Super-Agent Orchestrator",
+			Name:      "DEAMON Super-Boss (" + resolvedBoss + ")",
+			Role:      "Big Boss · Plans, schedules & delegates to small workers",
+			Tier:      "boss",
 			Installed: agyOK || claudeOK || codexOK || opencodeOK || dshOK || bashOK,
 			SignedIn:  agySigned || claudeSigned || codexSigned || ocSigned,
 			IsBoss:    true,
-			Detail:    fmt.Sprintf("Selected: %s -> %s (parallel=%d, failover=%v)", boss.BossAgent, resolvedBoss, boss.MaxParallel, boss.AutoFailover),
+			Detail:    fmt.Sprintf("Boss: %s -> %s | Worker: %s -> %s (parallel=%d)", boss.BossAgent, resolvedBoss, boss.WorkerAgent, resolvedWorker, boss.MaxParallel),
 		},
 		{
-			ID: "opencode", Name: "OpenCode", Role: "Multi-Model Boss / Subagent",
-			Installed: opencodeOK, Path: opencodePath, SignedIn: ocSigned, IsBoss: resolvedBoss == "opencode",
-			PoolReady: ocPool["ready"], PoolTotal: ocPool["total"], Detail: poolDetail(opencodeOK, ocPool),
+			ID:        "small",
+			Name:      "Fast Worker Subagent (" + resolvedWorker + ")",
+			Role:      "Small Worker · Fast parallel coding, scripts & repo subtasks",
+			Tier:      "worker",
+			Installed: opencodeOK || codexOK || agyOK || dshOK || bashOK,
+			SignedIn:  ocSigned || codexSigned || agySigned || dshOK,
+			IsWorker:  true,
+			Detail:    fmt.Sprintf("Small worker target: %s -> %s", boss.WorkerAgent, resolvedWorker),
 		},
 		{
-			ID: "agy", Name: "Antigravity (agy)", Role: "Google Boss / Subagent",
-			Installed: agyOK, Path: agyPath, SignedIn: agySigned, IsBoss: resolvedBoss == "agy",
-			PoolReady: agyPool["ready"], PoolTotal: agyPool["total"], Detail: agyDetailWithPool(agyDetail, agyPool),
-		},
-		{
-			ID: "claude", Name: "Claude Code", Role: "Anthropic Boss / Subagent",
-			Installed: claudeOK, Path: claudePath, SignedIn: claudeSigned, IsBoss: resolvedBoss == "claude",
+			ID: "claude", Name: "Claude Code", Role: "Deep Reasoning Super-Boss / Coder", Tier: "boss",
+			Installed: claudeOK, Path: claudePath, SignedIn: claudeSigned, IsBoss: resolvedBoss == "claude", IsWorker: resolvedWorker == "claude",
 			PoolReady: claudePool["ready"], PoolTotal: claudePool["total"], Detail: poolDetail(claudeOK, claudePool),
 		},
 		{
-			ID: "codex", Name: "Codex", Role: "OpenAI Boss / Subagent",
-			Installed: codexOK, Path: codexPath, SignedIn: codexSigned, IsBoss: resolvedBoss == "codex",
+			ID: "opencode", Name: "OpenCode", Role: "Fast Multi-Model Subagent / Boss", Tier: "worker",
+			Installed: opencodeOK, Path: opencodePath, SignedIn: ocSigned, IsBoss: resolvedBoss == "opencode", IsWorker: resolvedWorker == "opencode",
+			PoolReady: ocPool["ready"], PoolTotal: ocPool["total"], Detail: poolDetail(opencodeOK, ocPool),
+		},
+		{
+			ID: "agy", Name: "Antigravity (agy)", Role: "Google Quota Boss / Subagent", Tier: "boss",
+			Installed: agyOK, Path: agyPath, SignedIn: agySigned, IsBoss: resolvedBoss == "agy", IsWorker: resolvedWorker == "agy",
+			PoolReady: agyPool["ready"], PoolTotal: agyPool["total"], Detail: agyDetailWithPool(agyDetail, agyPool),
+		},
+		{
+			ID: "codex", Name: "Codex", Role: "OpenAI Code Worker Subagent", Tier: "worker",
+			Installed: codexOK, Path: codexPath, SignedIn: codexSigned, IsBoss: resolvedBoss == "codex", IsWorker: resolvedWorker == "codex",
 			PoolReady: codexPool["ready"], PoolTotal: codexPool["total"], Detail: poolDetail(codexOK, codexPool),
 		},
 		{
-			ID: "dsh", Name: "DeepSeek Harness", Role: "DeepSeek Subagent",
-			Installed: dshOK, Path: dshPath, SignedIn: dshOK || dshPool["total"] > 0, IsBoss: resolvedBoss == "dsh",
+			ID: "dsh", Name: "DeepSeek Harness", Role: "DeepSeek Worker Subagent", Tier: "worker",
+			Installed: dshOK, Path: dshPath, SignedIn: dshOK || dshPool["total"] > 0, IsBoss: resolvedBoss == "dsh", IsWorker: resolvedWorker == "dsh",
 			PoolReady: dshPool["ready"], PoolTotal: dshPool["total"], Detail: poolDetail(dshOK, dshPool),
 		},
 		{
-			ID: "shell", Name: "VM Shell (Direct)", Role: "Full Linux VM Root Control",
-			Installed: bashOK, Path: bashPath, SignedIn: true, IsBoss: resolvedBoss == "shell",
+			ID: "shell", Name: "VM Shell (Direct)", Role: "Full Linux VM Control Subagent", Tier: "system",
+			Installed: bashOK, Path: bashPath, SignedIn: true, IsBoss: resolvedBoss == "shell", IsWorker: resolvedWorker == "shell",
 			Detail: "Direct bash command execution on VM",
 		},
 	}
@@ -277,15 +291,12 @@ func fileExists(p string) bool {
 	return err == nil && !fi.IsDir()
 }
 
-func (m *Manager) pickMainAgent(boss BossConfig) string {
-	if boss.BossAgent != "" && boss.BossAgent != "auto" && boss.BossAgent != "main" {
-		return boss.BossAgent
-	}
+func (m *Manager) pickPreferredAgent(order []string) string {
 	var summary map[string]map[string]int
 	if m.Pool != nil {
 		summary = m.Pool.Summary()
 	}
-	for _, cand := range []string{"opencode", "agy", "claude", "codex", "dsh"} {
+	for _, cand := range order {
 		if _, ok := m.resolveBin(cand); ok {
 			if summary[cand]["ready"] > 0 {
 				return cand
@@ -299,14 +310,33 @@ func (m *Manager) pickMainAgent(boss BossConfig) string {
 			if cand == "codex" && (fileExists(filepath.Join(m.HomeDir, ".codex", "auth.json")) || os.Getenv("OPENAI_API_KEY") != "") {
 				return cand
 			}
+			if cand == "opencode" && (fileExists(filepath.Join(m.HomeDir, ".local", "share", "opencode", "auth.json")) || os.Getenv("OPENROUTER_API_KEY") != "") {
+				return cand
+			}
 		}
 	}
-	for _, cand := range []string{"opencode", "agy", "claude", "codex", "dsh"} {
+	for _, cand := range order {
 		if _, ok := m.resolveBin(cand); ok {
 			return cand
 		}
 	}
 	return "shell"
+}
+
+func (m *Manager) pickMainAgent(boss BossConfig) string {
+	if boss.BossAgent != "" && boss.BossAgent != "auto" && boss.BossAgent != "main" {
+		return boss.BossAgent
+	}
+	// Big Super-Boss priority: strongest planning engines first.
+	return m.pickPreferredAgent([]string{"claude", "agy", "opencode", "codex", "dsh"})
+}
+
+func (m *Manager) pickWorkerAgent(boss BossConfig) string {
+	if boss.WorkerAgent != "" && boss.WorkerAgent != "auto" && boss.WorkerAgent != "small" && boss.WorkerAgent != "worker" {
+		return boss.WorkerAgent
+	}
+	// Small/Fast Worker priority: lightweight rapid execution engines first (avoid burning heavy Boss quota when possible).
+	return m.pickPreferredAgent([]string{"opencode", "codex", "dsh", "agy", "claude"})
 }
 
 // StartTask preserves simple compatibility signature while routing through Boss/Pool failover.
@@ -325,9 +355,13 @@ func (m *Manager) StartTaskWithOpts(opts TaskOptions) (*TaskRecord, error) {
 	rawAgent := strings.ToLower(strings.TrimSpace(opts.Agent))
 	role := "subagent"
 	resolvedAgent := rawAgent
-	if rawAgent == "" || rawAgent == "main" || rawAgent == "boss" {
+	switch rawAgent {
+	case "", "main", "boss":
 		role = "boss"
 		resolvedAgent = m.pickMainAgent(boss)
+	case "small", "worker", "subagent":
+		role = "subagent"
+		resolvedAgent = m.pickWorkerAgent(boss)
 	}
 
 	prompt := strings.TrimSpace(opts.Prompt)
@@ -350,8 +384,12 @@ func (m *Manager) StartTaskWithOpts(opts TaskOptions) (*TaskRecord, error) {
 	}
 
 	effectiveModel := strings.TrimSpace(opts.Model)
-	if effectiveModel == "" && role == "boss" {
-		effectiveModel = boss.BossModel
+	if effectiveModel == "" {
+		if role == "boss" {
+			effectiveModel = boss.BossModel
+		} else {
+			effectiveModel = boss.WorkerModel
+		}
 	}
 
 	now := m.nowFn().UTC()
@@ -564,9 +602,10 @@ func (m *Manager) composePrompt(rec *TaskRecord, agent, role string, boss BossCo
 	}
 	hdr.WriteString("]\n")
 	if role == "boss" {
-		hdr.WriteString("[DEAMON MAIN BOSS DIRECTIVE — STRICT DELEGATOR:\n")
+		resolvedWorker := m.pickWorkerAgent(boss)
+		hdr.WriteString("[DEAMON BIG SUPER-BOSS DIRECTIVE — STRICT HIERARCHY & DELEGATOR:\n")
 		hdr.WriteString("1. TURBO MODE ACTIVE: You have full non-interactive VM & GitHub compute access (GH_TOKEN_ACCT1/2/3 in env, /etc/demon/secrets.env). Never ask for popups or confirmations; act decisively.\n")
-		hdr.WriteString("2. NEVER DO HEAVY WORK YOURSELF: Break goals into subtasks and DELEGATE immediately to subagents (`opencode`, `claude`, `codex`, `agy`, `dsh`, `shell`) via `$DEMON_BIN --ctl delegate <agent> \"<prompt>\"` or `POST /api/demon/tasks/batch` (it automatically links ParentTaskID so the owner watches your chat with subagents), and offload heavy compute/downloads/uploads to 20 GitHub repos via `$DEMON_BIN --ctl compute auto <task> \"<cmd>\"`.\n")
+		hdr.WriteString(fmt.Sprintf("2. HIERARCHY — YOU ARE BIG BOSS (`%s`) | DEFAULT SMALL WORKER SUBAGENT: `%s` (use `small` alias or pick `opencode`, `codex`, `agy`, `dsh`, `shell`): Break goals into subtasks and DELEGATE immediately to small workers via `$DEMON_BIN --ctl delegate small \"<prompt>\"` or `$DEMON_BIN --ctl delegate <agent> \"<prompt>\"` (or `POST /api/demon/tasks/batch`), and offload heavy downloads/builds to 20 GitHub repos via `$DEMON_BIN --ctl compute auto <task> \"<cmd>\"`.\n", agent, resolvedWorker))
 		hdr.WriteString("3. TIME & 24/7 MEMORY: Whenever the user mentions ANY clock time or recurring task (e.g. '9 bje', '09:00', 'daily', 'every 2h'), IMMEDIATELY schedule it persistently using `$DEMON_BIN --ctl schedule-at \"<name>\" <agent> \"HH:MM\" \"<prompt>\"` (IST default) or `$DEMON_BIN --ctl schedule-add <name> <agent> <min> \"<prompt>\"` so it runs automatically 24/7.\n")
 		hdr.WriteString("4. EXTERNAL BRIDGES & REPORTING: Manage YouTube/Social/Webhook bridges via `$DEMON_BIN --ctl connect`. After delegating or completing stages, log crisp updates with `$DEMON_BIN --ctl report \"<status>\"`. NEVER print raw tokens/secrets in outputs or public repos.]\n")
 		if boss.AutonomousMission != "" {
@@ -763,7 +802,7 @@ func (m *Manager) buildCommand(agent, fullPrompt, rawPrompt, workDir, model stri
 		if !ok {
 			return nil, fmt.Errorf("codex binary not found on VM")
 		}
-		args := []string{"exec", "--full-auto"}
+		args := codexExecFlags(bin)
 		if model != "" {
 			args = append(args, "--model", model)
 		}
@@ -790,6 +829,34 @@ func (m *Manager) buildCommand(agent, fullPrompt, rawPrompt, workDir, model stri
 		_ = workDir
 		return nil, fmt.Errorf("unknown agent %q", agent)
 	}
+}
+
+var codexFlagsCache sync.Map // map[string][]string
+
+func codexExecFlags(bin string) []string {
+	if v, ok := codexFlagsCache.Load(bin); ok {
+		return append([]string(nil), v.([]string)...)
+	}
+	flags := []string{"exec"}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "exec", "--help").CombinedOutput()
+	txt := string(out)
+	switch {
+	case err != nil && txt == "":
+		flags = append(flags, "--dangerously-bypass-approvals-and-sandbox")
+	case strings.Contains(txt, "--dangerously-bypass-approvals-and-sandbox"):
+		flags = append(flags, "--dangerously-bypass-approvals-and-sandbox")
+	case strings.Contains(txt, "--approve-for-me"):
+		flags = append(flags, "--approve-for-me")
+	case strings.Contains(txt, "--full-auto"):
+		flags = append(flags, "--full-auto")
+	}
+	if strings.Contains(txt, "--skip-git-repo-check") {
+		flags = append(flags, "--skip-git-repo-check")
+	}
+	codexFlagsCache.Store(bin, flags)
+	return append([]string(nil), flags...)
 }
 
 func (m *Manager) persistTask(rec *TaskRecord) {
@@ -847,10 +914,13 @@ func (m *Manager) Abort(id string) bool {
 
 // ServeAgents handles GET /api/demon/agents.
 func (m *Manager) ServeAgents(w http.ResponseWriter, r *http.Request) {
+	boss := m.GetBossConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success": true,
-		"boss":    m.GetBossConfig(),
-		"agents":  m.ListAgents(),
+		"success":         true,
+		"boss":            boss,
+		"resolved_boss":   m.pickMainAgent(boss),
+		"resolved_worker": m.pickWorkerAgent(boss),
+		"agents":          m.ListAgents(),
 	})
 }
 

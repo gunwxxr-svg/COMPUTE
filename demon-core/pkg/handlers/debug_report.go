@@ -113,7 +113,11 @@ func (h *Handler) debugMasker(csrf string) func(string) string {
 	var pairs []string
 	if h.SecToken != "" {
 		framed := security.BuildFramedHeader(h.SecToken)
-		pairs = append(pairs, framed, "<framed-header>", strings.ToLower(framed), "<framed-header>")
+		legacy := security.Prefix + strings.TrimPrefix(strings.TrimSuffix(framed, security.Suffix), security.Prefix) + security.LegacySuffix
+		pairs = append(pairs,
+			framed, "<framed-header>", strings.ToLower(framed), "<framed-header>",
+			legacy, "<framed-header>", strings.ToLower(legacy), "<framed-header>",
+		)
 		if len(strings.TrimSpace(h.SecToken)) >= 6 {
 			pairs = append(pairs, h.SecToken, "<token>")
 		}
@@ -597,7 +601,7 @@ func debugScanHeaders(path, token string) debugHeaderCounts {
 		ours = []byte(security.BuildFramedHeader(token))
 	}
 	def := []byte(security.DefaultHeader)
-	prefix, suffix := []byte(security.Prefix), []byte(security.Suffix)
+	prefix, suffix, legacy := []byte(security.Prefix), []byte(security.Suffix), []byte(security.LegacySuffix)
 	const n = security.HeaderLen // both header forms are 20 bytes
 	other := map[string]int{}
 	buf := make([]byte, debugScanChunk+n)
@@ -620,7 +624,7 @@ func debugScanHeaders(path, token string) debugHeaderCounts {
 				break
 			}
 			at := pos + i
-			if at+n <= len(data) && bytes.Equal(data[at+n-len(suffix):at+n], suffix) {
+			if at+n <= len(data) && (bytes.Equal(data[at+n-len(suffix):at+n], suffix) || bytes.Equal(data[at+n-len(legacy):at+n], legacy)) {
 				h := data[at : at+n]
 				if ours != nil && bytes.Equal(h, ours) {
 					res.Ours++

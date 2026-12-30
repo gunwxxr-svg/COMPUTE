@@ -133,7 +133,11 @@ func Run(args []string) int {
 			method, path = http.MethodGet, "/api/demon/boss"
 		} else {
 			method, path = http.MethodPost, "/api/demon/boss"
-			payload = map[string]any{"boss_agent": args[1]}
+			body := map[string]any{"boss_agent": args[1]}
+			if len(args) >= 3 {
+				body["worker_agent"] = args[2]
+			}
+			payload = body
 		}
 	case "delegate":
 		if len(args) < 3 {

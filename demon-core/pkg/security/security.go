@@ -20,7 +20,8 @@ import (
 
 const (
 	Prefix        = "x-dm"
-	Suffix        = "_dmn"
+	Suffix        = "-dmn"
+	LegacySuffix  = "_dmn"
 	TokenLen      = 12
 	HeaderLen     = 20
 	DefaultHeader = "x-codeium-csrf-token"
@@ -172,12 +173,16 @@ func PatchAgyHeader(binaryPath string, token string) (string, time.Duration, err
 	return newHeaderStr, time.Since(t0), nil
 }
 
+func isFramedSuffix(b, suffix, legacy []byte) bool {
+	return len(b) == len(suffix) && (bytes.Equal(b, suffix) || bytes.Equal(b, legacy))
+}
+
 // setAllHeaders writes newHeader over every CSRF header name in data, in place: agy's standard one and every framed
 // one (this token's or another's). Every copy, not only those equal to the first one found: a file can hold a mix (a
 // bridge killed while it rewrote the copies), and one copy left standard made the hub accept agy's standard header and
 // reject the app ("missing CSRF token"). Reports how many copies it changed and whether data holds a header at all.
 func setAllHeaders(data, newHeader []byte) (changed int, found bool) {
-	suffix := []byte(Suffix)
+	suffix, legacy := []byte(Suffix), []byte(LegacySuffix)
 	for _, anchor := range [][]byte{[]byte(DefaultHeader), []byte(Prefix)} {
 		for pos := 0; ; {
 			idx := bytes.Index(data[pos:], anchor)
@@ -189,7 +194,7 @@ func setAllHeaders(data, newHeader []byte) (changed int, found bool) {
 				break
 			}
 			h := data[at : at+HeaderLen]
-			if !bytes.Equal(h[HeaderLen-len(Suffix):], suffix) && !bytes.Equal(h, []byte(DefaultHeader)) {
+			if !isFramedSuffix(h[HeaderLen-len(Suffix):], suffix, legacy) && !bytes.Equal(h, []byte(DefaultHeader)) {
 				pos = at + 1
 				continue
 			}
@@ -205,7 +210,7 @@ func setAllHeaders(data, newHeader []byte) (changed int, found bool) {
 }
 
 // alreadyPatched reports whether the file at path (size bytes) holds newHeader and neither agy's standard header nor
-// another token's framed one, reading it only.
+// another token's framed or legacy one, reading it only.
 func alreadyPatched(path string, size int, newHeader []byte) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -220,7 +225,7 @@ func alreadyPatched(path string, size int, newHeader []byte) bool {
 	if bytes.Contains(data, []byte(DefaultHeader)) {
 		return false
 	}
-	prefixBytes, suffixBytes := []byte(Prefix), []byte(Suffix)
+	prefixBytes, suffixBytes, legacyBytes := []byte(Prefix), []byte(Suffix), []byte(LegacySuffix)
 	found := false
 	for pos := 0; ; {
 		idx := bytes.Index(data[pos:], prefixBytes)
@@ -228,7 +233,7 @@ func alreadyPatched(path string, size int, newHeader []byte) bool {
 			break
 		}
 		at := pos + idx
-		if at+HeaderLen <= len(data) && bytes.Equal(data[at+HeaderLen-len(Suffix):at+HeaderLen], suffixBytes) {
+		if at+HeaderLen <= len(data) && isFramedSuffix(data[at+HeaderLen-len(Suffix):at+HeaderLen], suffixBytes, legacyBytes) {
 			if !bytes.Equal(data[at:at+HeaderLen], newHeader) {
 				return false
 			}
@@ -279,6 +284,7 @@ func UnpatchAgyHeader(binaryPath string) (string, time.Duration, error) {
 	defaultHeaderBytes := []byte(DefaultHeader)
 	prefixBytes := []byte(Prefix)
 	suffixBytes := []byte(Suffix)
+	legacyBytes := []byte(LegacySuffix)
 
 	file, err := os.OpenFile(binaryPath, os.O_RDWR, 0755)
 	if err != nil {
@@ -299,7 +305,7 @@ func UnpatchAgyHeader(binaryPath string) (string, time.Duration, error) {
 				break
 			}
 			absIdx := pos + idx
-			if absIdx+HeaderLen <= len(data) && bytes.Equal(data[absIdx+16:absIdx+20], suffixBytes) {
+			if absIdx+HeaderLen <= len(data) && isFramedSuffix(data[absIdx+16:absIdx+20], suffixBytes, legacyBytes) {
 				copy(data[absIdx:absIdx+HeaderLen], defaultHeaderBytes)
 				replacedCount++
 				pos = absIdx + HeaderLen
@@ -332,7 +338,7 @@ func UnpatchAgyHeader(binaryPath string) (string, time.Duration, error) {
 			break
 		}
 		absIdx := pos + idx
-		if absIdx+HeaderLen <= len(buf) && bytes.Equal(buf[absIdx+16:absIdx+20], suffixBytes) {
+		if absIdx+HeaderLen <= len(buf) && isFramedSuffix(buf[absIdx+16:absIdx+20], suffixBytes, legacyBytes) {
 			copy(buf[absIdx:absIdx+HeaderLen], defaultHeaderBytes)
 			replacedCount++
 			pos = absIdx + HeaderLen
@@ -407,8 +413,10 @@ func tokenMatch(candidate, expected string) bool {
 
 // AuthMiddleware enforces the 20-byte framed token header, Bearer/X-Demon-Token header, or ephemeral WS ticket on API/WS endpoints.
 func AuthMiddleware(token string, next http.Handler) http.Handler {
-	expectedHeaderName := http.CanonicalHeaderKey(BuildFramedHeader(token))
 	rawHeaderName := BuildFramedHeader(token)
+	expectedHeaderName := http.CanonicalHeaderKey(rawHeaderName)
+	legacyHeaderName := Prefix + strings.TrimPrefix(strings.TrimSuffix(rawHeaderName, Suffix), Prefix) + LegacySuffix
+	canonicalLegacy := http.CanonicalHeaderKey(legacyHeaderName)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Allow health/ping and static PWA shell assets on GET/HEAD without auth (never WebSocket upgrades).
@@ -420,15 +428,16 @@ func AuthMiddleware(token string, next http.Handler) http.Handler {
 			return
 		}
 
-		// 1. Check framed header presence (canonical or raw)
-		if r.Header.Get(expectedHeaderName) != "" || r.Header.Get(rawHeaderName) != "" {
+		// 1. Check framed header presence (hyphenated -dmn or legacy _dmn)
+		if r.Header.Get(expectedHeaderName) != "" || r.Header.Get(rawHeaderName) != "" ||
+			r.Header.Get(canonicalLegacy) != "" || r.Header.Get(legacyHeaderName) != "" {
 			next.ServeHTTP(w, r)
 			return
 		}
 
 		// 2. Case-insensitive framed header loop fallback
 		for k, v := range r.Header {
-			if strings.EqualFold(k, rawHeaderName) && len(v) > 0 && v[0] != "" {
+			if (strings.EqualFold(k, rawHeaderName) || strings.EqualFold(k, legacyHeaderName)) && len(v) > 0 && v[0] != "" {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -551,7 +560,9 @@ func GuardResponse(token string, next http.Handler) http.Handler {
 	if strings.TrimSpace(token) == "" {
 		return next
 	}
-	secrets := []string{strings.ToLower(token), strings.ToLower(BuildFramedHeader(token))}
+	framed := BuildFramedHeader(token)
+	legacy := Prefix + strings.TrimPrefix(strings.TrimSuffix(framed, Suffix), Prefix) + LegacySuffix
+	secrets := []string{strings.ToLower(token), strings.ToLower(framed), strings.ToLower(legacy)}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(&guardWriter{ResponseWriter: w, secrets: secrets}, r)
 	})

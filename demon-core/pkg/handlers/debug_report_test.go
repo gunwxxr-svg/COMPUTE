@@ -39,7 +39,7 @@ func TestDebugScanHeadersAcrossChunks(t *testing.T) {
 func TestDebugMaskerHidesSecrets(t *testing.T) {
 	h := &Handler{SecToken: "abcdefghijkl"}
 	mask := h.debugMasker("csrf-value-123")
-	in := "x-dmabcdefghijkl_dmn abcdefghijkl csrf-value-123"
+	in := security.BuildFramedHeader("abcdefghijkl") + " abcdefghijkl csrf-value-123"
 	if out := mask(in); out != "<framed-header> <token> <csrf>" {
 		t.Fatalf("got %q", out)
 	}

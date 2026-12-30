@@ -66,10 +66,12 @@ func TestPatchAgyHeaderSkipsWriteWhenPatched(t *testing.T) {
 // hub kept accepting agy's standard header ("missing CSRF token" in the app).
 func TestPatchAgyHeaderRepairsMixedFile(t *testing.T) {
 	ours := BuildFramedHeader("abcdefghijkl")
+	legacy := Prefix + "abcdefghijkl" + LegacySuffix
 	cases := [][]string{
 		{DefaultHeader, ours, ours},
 		{ours, DefaultHeader},
 		{BuildFramedHeader("zzzzzzzzzzzz"), ours, DefaultHeader},
+		{legacy, DefaultHeader},
 	}
 	for i, parts := range cases {
 		p := writeBin(t, parts...)

@@ -385,19 +385,26 @@ async function loadAgentsAndPool() {
   cachedAgents = ag.agents || [];
   if (ag.boss) {
     $('bossAgent').value = ag.boss.boss_agent || 'auto';
+    if ($('workerAgent')) $('workerAgent').value = ag.boss.worker_agent || 'auto';
     $('bossMaxParallel').value = ag.boss.max_parallel || 3;
     $('bossModel').value = ag.boss.boss_model || '';
+    if ($('workerModel')) $('workerModel').value = ag.boss.worker_model || '';
     $('bossMission').value = ag.boss.autonomous_mission || '';
     $('bossAutoFailover').checked = ag.boss.auto_failover !== false;
   }
+  const bossTag = ag.resolved_boss || ag.boss?.boss_agent || 'auto';
+  const workerTag = ag.resolved_worker || ag.boss?.worker_agent || 'auto';
+  if ($('drawerBossTag')) $('drawerBossTag').textContent = `Boss: ${bossTag} · Worker: ${workerTag}`;
+  if ($('bossEngineBadge')) $('bossEngineBadge').textContent = `${bossTag} → ${workerTag}`;
   $('agentGrid').innerHTML = cachedAgents.map((a) => {
     const st = a.installed ? (a.signed_in ? 'Ready' : 'Need Login') : 'Missing CLI';
     const cls = a.installed ? (a.signed_in ? 'ok' : 'run') : 'err';
-    const instBtn = !a.installed && a.id !== 'shell'
+    const roleBadge = a.is_boss ? 'BIG BOSS' : (a.is_worker ? 'WORKER' : st);
+    const instBtn = !a.installed && a.id !== 'shell' && a.id !== 'main' && a.id !== 'small'
       ? `<button class="btn sec xs mt-xs install-cli-btn" data-install="${esc(a.id)}">Install ${esc(a.id)}</button>`
       : '';
     return `<div class="agent-tile">
-      <div class="row between"><strong>${esc(a.id)}</strong><span class="badge ${cls}">${a.is_boss ? 'BOSS' : st}</span></div>
+      <div class="row between"><strong>${esc(a.id)}</strong><span class="badge ${cls}">${roleBadge}</span></div>
       <div class="tiny muted mt-xs">${esc(a.name)}</div>
       <div class="tiny muted">${a.installed ? st : 'Not on VM'} · Pool: ${a.pool_ready || 0}/${a.pool_total || 0}</div>
       ${instBtn}
@@ -569,12 +576,17 @@ $('chatInput').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.pr
 $('saveBossBtn').onclick = async () => {
   const res = await api('/api/demon/boss', { method: 'POST', body: JSON.stringify({
     boss_agent: $('bossAgent').value,
+    worker_agent: $('workerAgent') ? $('workerAgent').value : 'auto',
     max_parallel: parseInt($('bossMaxParallel').value || '3', 10),
     boss_model: $('bossModel').value,
+    worker_model: $('workerModel') ? $('workerModel').value : '',
     autonomous_mission: $('bossMission').value,
     auto_failover: $('bossAutoFailover').checked
   }) });
-  $('bossMsg').textContent = res.success ? `Boss saved (${res.boss.boss_agent})` : (res.error || 'Failed');
+  $('bossMsg').textContent = res.success
+    ? `Saved! Big Boss: ${res.resolved_boss || res.boss.boss_agent} | Small Worker: ${res.resolved_worker || res.boss.worker_agent}`
+    : (res.error || 'Failed');
+  await loadAgentsAndPool();
   refreshLiveChat();
 };
 

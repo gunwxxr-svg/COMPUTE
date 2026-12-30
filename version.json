@@ -1,12 +1,12 @@
 {
-  "version_code": 10000,
-  "version_name": "1.0.0-deamon.1",
+  "version_code": 10001,
+  "version_name": "1.0.0-deamon.2",
   "channel": "stable",
   "release_notes": [
-    "Initial DEAMON (Demon Agent) v1.0.0 release by X",
-    "Headless Oracle 1GB AMD Micro VM 24/7 runtime with 2-VM canary self-upgrade",
-    "20-Repo + 2-GitHub-Account Registry & GitHub Actions Compute Dispatcher",
-    "5TB Google Drive rclone storage & backup integration",
-    "Embedded <200KB Mobile PWA with direct Subagent control & headless AGY OAuth relay"
+    "DEAMON v1.0.0-deamon.2 by X",
+    "Hyphenated -dmn CSRF header compatibility over Cloudflare Quick Tunnel + X-Demon-Token",
+    "Single-port AGY Hub HTTP/WebSocket reverse proxy on :1234 -> :1235 (/hub, /connect-websocket, /exa.*)",
+    "Fixed codex exec flags (auto-detects --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check)",
+    "Explicit Big Super-Boss vs Small Worker Subagent hierarchy & PWA controls"
   ]
 }

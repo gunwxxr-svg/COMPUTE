@@ -212,10 +212,33 @@ func TestBossTurboPromptDirective(t *testing.T) {
 	m := NewManager(home, home, nil, nil, nil, nil)
 	rec := &TaskRecord{ID: "task-abc12345", Agent: "opencode", Role: "boss"}
 	prompt := m.composePrompt(rec, "opencode", "boss", defaultBossConfig(), TaskOptions{Prompt: "daily youtube pipeline 9 bje"})
-	for _, want := range []string{"TURBO_FULL_ACCESS", "STRICT DELEGATOR", "gunwxxr-svg/COMPUTE", "--ctl schedule-at", "daily youtube pipeline 9 bje"} {
+	for _, want := range []string{"TURBO_FULL_ACCESS", "STRICT HIERARCHY", "gunwxxr-svg/COMPUTE", "--ctl schedule-at", "daily youtube pipeline 9 bje"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("composed Boss prompt missing %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestWorkerRoutingAndCodexFlags(t *testing.T) {
+	home := t.TempDir()
+	fakeCodex := filepath.Join(home, "codex")
+	err := os.WriteFile(fakeCodex, []byte("#!/bin/sh\necho 'Usage: codex exec [OPTIONS]'\necho '  --dangerously-bypass-approvals-and-sandbox'\necho '  --skip-git-repo-check'\n"), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := codexExecFlags(fakeCodex)
+	joined := strings.Join(flags, " ")
+	if !strings.Contains(joined, "--dangerously-bypass-approvals-and-sandbox") || !strings.Contains(joined, "--skip-git-repo-check") {
+		t.Fatalf("expected bypass and skip-git-repo-check flags, got %v", flags)
+	}
+
+	m := NewManager(home, home, nil, nil, map[string]string{"codex": fakeCodex}, nil)
+	cfg, err := m.SetBossConfig(BossConfig{BossAgent: "claude", WorkerAgent: "codex"})
+	if err != nil || cfg.WorkerAgent != "codex" {
+		t.Fatalf("unexpected boss config: %+v err=%v", cfg, err)
+	}
+	if got := m.pickWorkerAgent(cfg); got != "codex" {
+		t.Fatalf("expected pickWorkerAgent codex, got %q", got)
 	}
 }
 
