@@ -217,10 +217,25 @@ func resolveSecret(tokenEnv, account string, fileMap map[string]string) string {
 	return ""
 }
 
-// Upsert inserts or updates a repository entry in repos.yaml.
+// Upsert inserts or updates a repository entry in repos.yaml (unlimited entries).
 func (m *Manager) Upsert(entry RepoEntry) ([]RepoEntry, error) {
 	if strings.TrimSpace(entry.ID) == "" {
-		return nil, errors.New("id is required")
+		slug := strings.TrimSpace(entry.Name)
+		if slug == "" {
+			slug = ParseOwnerRepo(entry.URL)
+		}
+		if slug == "" {
+			slug = fmt.Sprintf("repo-%d", time.Now().Unix()%100000)
+		}
+		slug = strings.NewReplacer("/", "-", " ", "-", "_", "-").Replace(strings.ToLower(slug))
+		entry.ID = "repo-" + strings.Trim(slug, "-")
+	}
+	if strings.TrimSpace(entry.Name) == "" {
+		if or := ParseOwnerRepo(entry.URL); or != "" {
+			entry.Name = filepath.Base(or)
+		} else {
+			entry.Name = entry.ID
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -252,6 +267,42 @@ func (m *Manager) Upsert(entry RepoEntry) ([]RepoEntry, error) {
 		m.enrich(&entries[i], secrets)
 	}
 	return entries, nil
+}
+
+// Delete removes a repository entry by ID, Name, or owner/repo.
+func (m *Manager) Delete(query string) ([]RepoEntry, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, errors.New("id is required")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	path := m.RegistryPath()
+	var entries []RepoEntry
+	if raw, err := os.ReadFile(path); err == nil {
+		entries = parseReposYAML(string(raw))
+	}
+	filtered := make([]RepoEntry, 0, len(entries))
+	removed := false
+	for _, e := range entries {
+		if !removed && (strings.EqualFold(e.ID, q) || strings.EqualFold(e.Name, q) || strings.EqualFold(ParseOwnerRepo(e.URL), q)) {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, e)
+	}
+	if !removed {
+		return nil, fmt.Errorf("repository %q not found", query)
+	}
+	if err := os.WriteFile(path, []byte(formatReposYAML(filtered)), 0o644); err != nil {
+		return nil, err
+	}
+	secrets := m.loadSecretsMap()
+	for i := range filtered {
+		m.enrich(&filtered[i], secrets)
+	}
+	return filtered, nil
 }
 
 // SyncRepo clones or pulls a registered repository into ~/projects/<name> using an ephemeral GIT_ASKPASS helper.
@@ -376,6 +427,21 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "output": out})
 
+	case rest == "remove" && r.Method == http.MethodPost:
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil || strings.TrimSpace(req.ID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "id is required"})
+			return
+		}
+		entries, err := m.Delete(req.ID)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "repos": entries})
+
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "error": "unknown repos endpoint"})
 	}
@@ -438,7 +504,7 @@ func parseReposYAML(src string) []RepoEntry {
 
 func formatReposYAML(entries []RepoEntry) string {
 	var b strings.Builder
-	b.WriteString("# DEAMON 20-Repository Registry\nrepos:\n")
+	b.WriteString("# DEAMON Unlimited Repository Registry\nrepos:\n")
 	for _, e := range entries {
 		b.WriteString(fmt.Sprintf("  - id: %s\n", e.ID))
 		b.WriteString(fmt.Sprintf("    name: %s\n", e.Name))

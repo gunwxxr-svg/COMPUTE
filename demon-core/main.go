@@ -740,6 +740,13 @@ func run(options devicelink.Options, args []string) int {
 	mux.Handle("/api/demon/context", selfAwareMgr)
 	mux.Handle("/api/demon/context/", selfAwareMgr)
 	mux.HandleFunc("/api/demon/agents", orchMgr.ServeAgents)
+	mux.HandleFunc("/api/demon/agent-profiles", orchMgr.ServeAgentProfiles)
+	mux.HandleFunc("/api/demon/agent-profiles/", orchMgr.ServeAgentProfiles)
+	mux.HandleFunc("/api/demon/teams", orchMgr.ServeTeams)
+	mux.HandleFunc("/api/demon/teams/", orchMgr.ServeTeams)
+	mux.HandleFunc("/api/demon/tools", orchMgr.ServeTools)
+	mux.HandleFunc("/api/demon/tools/", orchMgr.ServeTools)
+	mux.HandleFunc("/api/demon/quotas", orchMgr.ServeQuotas)
 	mux.HandleFunc("/api/demon/tasks", orchMgr.ServeTasks)
 	mux.HandleFunc("/api/demon/tasks/", orchMgr.ServeTasks)
 	mux.HandleFunc("/api/ws/ticket", func(w http.ResponseWriter, r *http.Request) {
@@ -754,6 +761,7 @@ func run(options devicelink.Options, args []string) int {
 
 	// REST Endpoints
 	mux.HandleFunc("/api/health", h.HealthHandler)
+	mux.HandleFunc("/api/info", h.HealthHandler)
 	mux.HandleFunc("/api/status", h.StatusHandler)
 	mux.HandleFunc("/api/shutdown", h.ShutdownHandler)
 	mux.HandleFunc("/api/auth/login-url", h.GetLoginURLHandler)

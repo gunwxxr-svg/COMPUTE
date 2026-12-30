@@ -43,20 +43,27 @@ type AgentInfo struct {
 
 // TaskOptions configures single or subagent task execution.
 type TaskOptions struct {
-	Agent        string `json:"agent"`
-	Prompt       string `json:"prompt"`
-	Cwd          string `json:"cwd,omitempty"`
-	Repo         string `json:"repo,omitempty"`
-	AccountID    string `json:"account_id,omitempty"`
-	Model        string `json:"model,omitempty"`
-	ParentTaskID string `json:"parent_task_id,omitempty"`
-	NoFailover   bool   `json:"no_failover,omitempty"`
+	Agent         string   `json:"agent"`
+	Prompt        string   `json:"prompt"`
+	Cwd           string   `json:"cwd,omitempty"`
+	Repo          string   `json:"repo,omitempty"`
+	AccountID     string   `json:"account_id,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	ParentTaskID  string   `json:"parent_task_id,omitempty"`
+	NoFailover    bool     `json:"no_failover,omitempty"`
+	ProfileID     string   `json:"profile_id,omitempty"`
+	MindMarkdown  string   `json:"mind_markdown,omitempty"`
+	AllowedTools  []string `json:"allowed_tools,omitempty"`
+	AllowedRepos  []string `json:"allowed_repos,omitempty"`
+	CustomBaseURL string   `json:"custom_base_url,omitempty"`
+	CustomAPIKind string   `json:"custom_api_kind,omitempty"`
 }
 
 // TaskRecord tracks a queued, running, or completed Boss/Subagent task.
 type TaskRecord struct {
 	ID            string   `json:"id"`
 	Agent         string   `json:"agent"`
+	ProfileID     string   `json:"profile_id,omitempty"`
 	Role          string   `json:"role,omitempty"` // boss | subagent
 	Prompt        string   `json:"prompt"`
 	Repo          string   `json:"repo,omitempty"`
@@ -79,7 +86,7 @@ type TaskRecord struct {
 	mu            sync.Mutex
 }
 
-// Manager serves /api/demon/agents, /api/demon/boss, /api/demon/schedules, and /api/demon/tasks/.
+// Manager serves /api/demon/agents, /api/demon/boss, /api/demon/schedules, /api/demon/agent-profiles, and /api/demon/tasks/.
 type Manager struct {
 	HomeDir      string
 	WorkspaceDir string
@@ -94,6 +101,7 @@ type Manager struct {
 	Disabled     map[string]bool
 
 	mu          sync.Mutex
+	profileMu   sync.Mutex
 	bossCfg     BossConfig
 	tasks       map[string]*TaskRecord
 	order       []string
@@ -201,6 +209,8 @@ func (m *Manager) ListAgents() []AgentInfo {
 
 	agyPool := poolSummary["agy"]
 	ocPool := poolSummary["opencode"]
+	geminiPool := poolSummary["gemini"]
+	customPool := poolSummary["custom"]
 	claudePool := poolSummary["claude"]
 	codexPool := poolSummary["codex"]
 	dshPool := poolSummary["dsh"]
@@ -209,6 +219,8 @@ func (m *Manager) ListAgents() []AgentInfo {
 	claudeSigned := fileExists(filepath.Join(m.HomeDir, ".claude.json")) || os.Getenv("ANTHROPIC_API_KEY") != "" || claudePool["total"] > 0
 	codexSigned := fileExists(filepath.Join(m.HomeDir, ".codex", "auth.json")) || os.Getenv("OPENAI_API_KEY") != "" || codexPool["total"] > 0
 	ocSigned := fileExists(filepath.Join(m.HomeDir, ".local", "share", "opencode", "auth.json")) || opencodeOK || ocPool["total"] > 0
+	geminiSigned := geminiPool["ready"] > 0 || os.Getenv("GEMINI_API_KEY") != ""
+	customSigned := customPool["ready"] > 0
 
 	return []AgentInfo{
 		{
@@ -216,8 +228,8 @@ func (m *Manager) ListAgents() []AgentInfo {
 			Name:      "DEAMON Super-Boss (" + resolvedBoss + ")",
 			Role:      "Big Boss · Plans, schedules & delegates to small workers",
 			Tier:      "boss",
-			Installed: agyOK || claudeOK || codexOK || opencodeOK || dshOK || bashOK,
-			SignedIn:  agySigned || claudeSigned || codexSigned || ocSigned,
+			Installed: agyOK || claudeOK || codexOK || opencodeOK || dshOK || bashOK || geminiSigned || customSigned,
+			SignedIn:  agySigned || ocSigned || geminiSigned || codexSigned || customSigned || claudeSigned,
 			IsBoss:    true,
 			Detail:    fmt.Sprintf("Boss: %s -> %s | Worker: %s -> %s (parallel=%d)", boss.BossAgent, resolvedBoss, boss.WorkerAgent, resolvedWorker, boss.MaxParallel),
 		},
@@ -226,20 +238,20 @@ func (m *Manager) ListAgents() []AgentInfo {
 			Name:      "Fast Worker Subagent (" + resolvedWorker + ")",
 			Role:      "Small Worker · Fast parallel coding, scripts & repo subtasks",
 			Tier:      "worker",
-			Installed: opencodeOK || codexOK || agyOK || dshOK || bashOK,
-			SignedIn:  ocSigned || codexSigned || agySigned || dshOK,
+			Installed: opencodeOK || geminiSigned || codexOK || agyOK || dshOK || bashOK,
+			SignedIn:  ocSigned || geminiSigned || codexSigned || agySigned || dshOK,
 			IsWorker:  true,
 			Detail:    fmt.Sprintf("Small worker target: %s -> %s", boss.WorkerAgent, resolvedWorker),
-		},
-		{
-			ID: "claude", Name: "Claude Code", Role: "Deep Reasoning Super-Boss / Coder", Tier: "boss",
-			Installed: claudeOK, Path: claudePath, SignedIn: claudeSigned, IsBoss: resolvedBoss == "claude", IsWorker: resolvedWorker == "claude",
-			PoolReady: claudePool["ready"], PoolTotal: claudePool["total"], Detail: poolDetail(claudeOK, claudePool),
 		},
 		{
 			ID: "opencode", Name: "OpenCode", Role: "Fast Multi-Model Subagent / Boss", Tier: "worker",
 			Installed: opencodeOK, Path: opencodePath, SignedIn: ocSigned, IsBoss: resolvedBoss == "opencode", IsWorker: resolvedWorker == "opencode",
 			PoolReady: ocPool["ready"], PoolTotal: ocPool["total"], Detail: poolDetail(opencodeOK, ocPool),
+		},
+		{
+			ID: "gemini", Name: "Google Gemini API", Role: "Multi-Key Gemini API Boss / Subagent", Tier: "boss",
+			Installed: true, SignedIn: geminiSigned, IsBoss: resolvedBoss == "gemini", IsWorker: resolvedWorker == "gemini",
+			PoolReady: geminiPool["ready"], PoolTotal: geminiPool["total"], Detail: poolDetail(true, geminiPool),
 		},
 		{
 			ID: "agy", Name: "Antigravity (agy)", Role: "Google Quota Boss / Subagent", Tier: "boss",
@@ -255,6 +267,16 @@ func (m *Manager) ListAgents() []AgentInfo {
 			ID: "dsh", Name: "DeepSeek Harness", Role: "DeepSeek Worker Subagent", Tier: "worker",
 			Installed: dshOK, Path: dshPath, SignedIn: dshOK || dshPool["total"] > 0, IsBoss: resolvedBoss == "dsh", IsWorker: resolvedWorker == "dsh",
 			PoolReady: dshPool["ready"], PoolTotal: dshPool["total"], Detail: poolDetail(dshOK, dshPool),
+		},
+		{
+			ID: "custom", Name: "Custom Compatible APIs", Role: "Custom Base URL / DeepSeek / OpenRouter Subagent", Tier: "worker",
+			Installed: true, SignedIn: customSigned, IsBoss: resolvedBoss == "custom", IsWorker: resolvedWorker == "custom",
+			PoolReady: customPool["ready"], PoolTotal: customPool["total"], Detail: poolDetail(customSigned, customPool),
+		},
+		{
+			ID: "claude", Name: "Claude Code (Optional)", Role: "Optional Plan Agent", Tier: "boss",
+			Installed: claudeOK, Path: claudePath, SignedIn: claudeSigned, IsBoss: resolvedBoss == "claude", IsWorker: resolvedWorker == "claude",
+			PoolReady: claudePool["ready"], PoolTotal: claudePool["total"], Detail: poolDetail(claudeOK, claudePool),
 		},
 		{
 			ID: "shell", Name: "VM Shell (Direct)", Role: "Full Linux VM Control Subagent", Tier: "system",
@@ -297,6 +319,12 @@ func (m *Manager) pickPreferredAgent(order []string) string {
 		summary = m.Pool.Summary()
 	}
 	for _, cand := range order {
+		if isAPIAgent(cand) {
+			if summary[cand]["ready"] > 0 {
+				return cand
+			}
+			continue
+		}
 		if _, ok := m.resolveBin(cand); ok {
 			if summary[cand]["ready"] > 0 {
 				return cand
@@ -316,8 +344,10 @@ func (m *Manager) pickPreferredAgent(order []string) string {
 		}
 	}
 	for _, cand := range order {
-		if _, ok := m.resolveBin(cand); ok {
-			return cand
+		if !isAPIAgent(cand) {
+			if _, ok := m.resolveBin(cand); ok {
+				return cand
+			}
 		}
 	}
 	return "shell"
@@ -327,16 +357,17 @@ func (m *Manager) pickMainAgent(boss BossConfig) string {
 	if boss.BossAgent != "" && boss.BossAgent != "auto" && boss.BossAgent != "main" {
 		return boss.BossAgent
 	}
-	// Big Super-Boss priority: strongest planning engines first.
-	return m.pickPreferredAgent([]string{"claude", "agy", "opencode", "codex", "dsh"})
+	if len(boss.FailoverChain) > 0 {
+		return m.pickPreferredAgent(boss.FailoverChain)
+	}
+	return m.pickPreferredAgent([]string{"opencode", "gemini", "agy", "codex", "dsh"})
 }
 
 func (m *Manager) pickWorkerAgent(boss BossConfig) string {
 	if boss.WorkerAgent != "" && boss.WorkerAgent != "auto" && boss.WorkerAgent != "small" && boss.WorkerAgent != "worker" {
 		return boss.WorkerAgent
 	}
-	// Small/Fast Worker priority: lightweight rapid execution engines first (avoid burning heavy Boss quota when possible).
-	return m.pickPreferredAgent([]string{"opencode", "codex", "dsh", "agy", "claude"})
+	return m.pickPreferredAgent([]string{"opencode", "gemini", "codex", "dsh", "agy"})
 }
 
 // StartTask preserves simple compatibility signature while routing through Boss/Pool failover.
@@ -397,6 +428,7 @@ func (m *Manager) StartTaskWithOpts(opts TaskOptions) (*TaskRecord, error) {
 	rec := &TaskRecord{
 		ID:           "task-" + uuid.NewString()[:8],
 		Agent:        resolvedAgent,
+		ProfileID:    strings.TrimSpace(opts.ProfileID),
 		Role:         role,
 		Prompt:       prompt,
 		Repo:         opts.Repo,
@@ -409,10 +441,12 @@ func (m *Manager) StartTaskWithOpts(opts TaskOptions) (*TaskRecord, error) {
 		cancel:       cancel,
 	}
 
-	// Validate binary exists up-front so missing CLIs fail fast before queuing.
-	if _, err := m.buildCommand(resolvedAgent, prompt, prompt, workDir, effectiveModel); err != nil {
-		cancel()
-		return nil, err
+	// Validate binary exists up-front so missing CLIs fail fast before queuing (API agents bypass CLI check).
+	if !isAPIAgent(resolvedAgent) {
+		if _, err := m.buildCommand(resolvedAgent, prompt, prompt, workDir, effectiveModel); err != nil {
+			cancel()
+			return nil, err
+		}
 	}
 
 	m.mu.Lock()
@@ -467,9 +501,30 @@ func (m *Manager) acquireSlot(ctx context.Context, heavy bool) (func(), bool) {
 	}
 }
 
+func (m *Manager) nextChainAgent(cur string, triedAgents map[string]bool, chain []string) string {
+	for _, cand := range chain {
+		cand = strings.ToLower(strings.TrimSpace(cand))
+		if cand == "" || cand == cur || triedAgents[cand] {
+			continue
+		}
+		if isAPIAgent(cand) {
+			if m.Pool != nil {
+				if acc, _ := m.Pool.PickNext(cand, "", nil); acc != nil {
+					return cand
+				}
+			}
+			continue
+		}
+		if _, ok := m.resolveBin(cand); ok {
+			return cand
+		}
+	}
+	return ""
+}
+
 func (m *Manager) executeTask(ctx context.Context, rec *TaskRecord, agent, role string, boss BossConfig, opts TaskOptions) {
 	defer rec.cancel()
-	release, acquired := m.acquireSlot(ctx, agent != "shell")
+	release, acquired := m.acquireSlot(ctx, agent != "shell" && !isAPIAgent(agent))
 	if !acquired {
 		m.finishTask(rec, "aborted", -1)
 		return
@@ -484,11 +539,12 @@ func (m *Manager) executeTask(ctx context.Context, rec *TaskRecord, agent, role 
 	rec.Status = "running"
 	rec.mu.Unlock()
 
-	fullPrompt := m.composePrompt(rec, agent, role, boss, opts)
-	tried := map[string]bool{}
+	curAgent := agent
+	triedAccounts := map[string]bool{}
+	triedAgents := map[string]bool{curAgent: true}
 	var prePicked *pool.Account
-	if m.Pool != nil && agent != "shell" {
-		prePicked, _ = m.Pool.PickNext(agent, strings.TrimSpace(opts.AccountID), tried)
+	if m.Pool != nil && curAgent != "shell" {
+		prePicked, _ = m.Pool.PickNext(curAgent, strings.TrimSpace(opts.AccountID), triedAccounts)
 	}
 
 	maxAttempts := 1
@@ -509,7 +565,7 @@ func (m *Manager) executeTask(ctx context.Context, rec *TaskRecord, agent, role 
 			if acc != nil {
 				lbl = acc.ID + " (" + acc.Label + ")"
 			}
-			m.Logs.Emit("FAILOVER", "pool", rec.ID, fmt.Sprintf("Retry #%d using account %s", attempt, lbl))
+			m.Logs.Emit("FAILOVER", "pool", rec.ID, fmt.Sprintf("Retry #%d (%s) using account %s", attempt, curAgent, lbl))
 		}
 
 		effectiveModel := rec.Model
@@ -518,6 +574,7 @@ func (m *Manager) executeTask(ctx context.Context, rec *TaskRecord, agent, role 
 		}
 
 		rec.mu.Lock()
+		rec.Agent = curAgent
 		if acc != nil {
 			rec.AccountID = acc.ID
 			rec.AccountLabel = acc.Label
@@ -526,7 +583,8 @@ func (m *Manager) executeTask(ctx context.Context, rec *TaskRecord, agent, role 
 		rec.Model = effectiveModel
 		rec.mu.Unlock()
 
-		code, attemptOut, waitErr := m.runAttempt(ctx, rec, agent, role, fullPrompt, opts.Prompt, rec.Cwd, acc, effectiveModel)
+		fullPrompt := m.composePrompt(rec, curAgent, role, boss, opts)
+		code, attemptOut, waitErr := m.runAttempt(ctx, rec, curAgent, role, fullPrompt, opts.Prompt, rec.Cwd, acc, effectiveModel, opts)
 		lastCode = code
 
 		rec.mu.Lock()
@@ -554,24 +612,42 @@ func (m *Manager) executeTask(ctx context.Context, rec *TaskRecord, agent, role 
 			return
 		}
 
-		if quotaHit && boss.AutoFailover && !opts.NoFailover && acc != nil && attempt+1 < maxAttempts && m.Pool != nil {
-			tried[acc.ID] = true
-			nextAcc, _ := m.Pool.PickNext(agent, "", tried)
-			if nextAcc != nil {
-				prePicked = nextAcc
-				note := fmt.Sprintf("\n[DEAMON AUTO-FAILOVER] %s hit %s -> switching to %s (%s)\n",
-					acc.ID, qReason, nextAcc.ID, nextAcc.Label)
+		if boss.AutoFailover && !opts.NoFailover && attempt+1 < maxAttempts {
+			if quotaHit && acc != nil && m.Pool != nil {
+				triedAccounts[acc.ID] = true
+				nextAcc, _ := m.Pool.PickNext(curAgent, "", triedAccounts)
+				if nextAcc != nil {
+					prePicked = nextAcc
+					note := fmt.Sprintf("\n[DEAMON AUTO-FAILOVER] %s hit %s -> switching account to %s (%s)\n",
+						acc.ID, qReason, nextAcc.ID, nextAcc.Label)
+					rec.appendOutput(note)
+					rec.mu.Lock()
+					rec.Failovers++
+					rec.mu.Unlock()
+					if m.Logs != nil {
+						m.Logs.Emit("FAILOVER", "pool", rec.ID, strings.TrimSpace(note))
+					}
+					continue
+				}
+			}
+			// Try promoting NXT provider in BossConfig.FailoverChain (Current -> NXT -> NXT)
+			if nextProv := m.nextChainAgent(curAgent, triedAgents, boss.FailoverChain); nextProv != "" && (quotaHit || waitErr != nil) {
+				triedAgents[nextProv] = true
+				prevAgent := curAgent
+				curAgent = nextProv
+				if m.Pool != nil {
+					prePicked, _ = m.Pool.PickNext(curAgent, "", triedAccounts)
+				}
+				note := fmt.Sprintf("\n[DEAMON CHAIN FAILOVER] %s -> promoting %s\n", prevAgent, curAgent)
 				rec.appendOutput(note)
 				rec.mu.Lock()
 				rec.Failovers++
+				rec.Model = ""
 				rec.mu.Unlock()
 				if m.Logs != nil {
-					m.Logs.Emit("FAILOVER", "pool", rec.ID, strings.TrimSpace(note))
+					m.Logs.Emit("FAILOVER", "boss", rec.ID, strings.TrimSpace(note))
 				}
 				continue
-			}
-			if m.Logs != nil {
-				m.Logs.Emit("WARN", "pool", rec.ID, "All pooled accounts for "+agent+" are exhausted or in cooldown")
 			}
 		}
 
@@ -594,20 +670,34 @@ func (m *Manager) composePrompt(rec *TaskRecord, agent, role string, boss BossCo
 	}
 	var hdr strings.Builder
 	hdr.WriteString(fmt.Sprintf("[DEAMON %s | TaskID: %s | Mode: TURBO_FULL_ACCESS | Repo: https://github.com/gunwxxr-svg/COMPUTE (branch Deamon) | Context: %s", strings.ToUpper(role), rec.ID, sysPath))
+	if opts.ProfileID != "" {
+		hdr.WriteString(" | Profile: " + opts.ProfileID)
+	}
 	if opts.Repo != "" {
 		hdr.WriteString(" | TargetRepo: " + opts.Repo)
+	}
+	if len(opts.AllowedRepos) > 0 {
+		hdr.WriteString(" | AllowedRepos: " + strings.Join(opts.AllowedRepos, ","))
+	}
+	if len(opts.AllowedTools) > 0 {
+		hdr.WriteString(" | AllowedTools: " + strings.Join(opts.AllowedTools, ","))
 	}
 	if opts.ParentTaskID != "" {
 		hdr.WriteString(" | ParentTask: " + opts.ParentTaskID)
 	}
 	hdr.WriteString("]\n")
+	if strings.TrimSpace(opts.MindMarkdown) != "" {
+		hdr.WriteString("[AGENT MIND (.md)]\n")
+		hdr.WriteString(strings.TrimSpace(opts.MindMarkdown))
+		hdr.WriteString("\n[/AGENT MIND]\n")
+	}
 	if role == "boss" {
 		resolvedWorker := m.pickWorkerAgent(boss)
-		hdr.WriteString("[DEAMON BIG SUPER-BOSS DIRECTIVE — STRICT HIERARCHY & DELEGATOR:\n")
-		hdr.WriteString("1. TURBO MODE ACTIVE: You have full non-interactive VM & GitHub compute access (GH_TOKEN_ACCT1/2/3 in env, /etc/demon/secrets.env). Never ask for popups or confirmations; act decisively.\n")
-		hdr.WriteString(fmt.Sprintf("2. HIERARCHY — YOU ARE BIG BOSS (`%s`) | DEFAULT SMALL WORKER SUBAGENT: `%s` (use `small` alias or pick `opencode`, `codex`, `agy`, `dsh`, `shell`): Break goals into subtasks and DELEGATE immediately to small workers via `$DEMON_BIN --ctl delegate small \"<prompt>\"` or `$DEMON_BIN --ctl delegate <agent> \"<prompt>\"` (or `POST /api/demon/tasks/batch`), and offload heavy downloads/builds to 20 GitHub repos via `$DEMON_BIN --ctl compute auto <task> \"<cmd>\"`.\n", agent, resolvedWorker))
-		hdr.WriteString("3. TIME & 24/7 MEMORY: Whenever the user mentions ANY clock time or recurring task (e.g. '9 bje', '09:00', 'daily', 'every 2h'), IMMEDIATELY schedule it persistently using `$DEMON_BIN --ctl schedule-at \"<name>\" <agent> \"HH:MM\" \"<prompt>\"` (IST default) or `$DEMON_BIN --ctl schedule-add <name> <agent> <min> \"<prompt>\"` so it runs automatically 24/7.\n")
-		hdr.WriteString("4. EXTERNAL BRIDGES & REPORTING: Manage YouTube/Social/Webhook bridges via `$DEMON_BIN --ctl connect`. After delegating or completing stages, log crisp updates with `$DEMON_BIN --ctl report \"<status>\"`. NEVER print raw tokens/secrets in outputs or public repos.]\n")
+		hdr.WriteString("[DEAMON TOP SUPER-BOSS DIRECTIVE — STRICT HIERARCHY & AUTONOMOUS DELEGATOR:\n")
+		hdr.WriteString("1. TURBO MODE ACTIVE: Full non-interactive VM, Kaggle, rclone & GitHub compute access (no confirmation popups).\n")
+		hdr.WriteString(fmt.Sprintf("2. HIERARCHY — TOP BOSS (`%s`) | DEFAULT WORKER (`%s`): Create & run specialized subagents with `$DEMON_BIN --ctl agent-create <name> <provider> <model> \"<mind_md>\"` or `$DEMON_BIN --ctl delegate <agent> \"<prompt>\"`, form teams with `$DEMON_BIN --ctl team-create <name> \"<purpose>\"`, or dispatch GitHub compute via `$DEMON_BIN --ctl compute auto <task> \"<cmd>\"`.\n", agent, resolvedWorker))
+		hdr.WriteString("3. TIME & 24/7 MEMORY: Whenever a clock time or cadence appears, persist it via `$DEMON_BIN --ctl schedule-at \"<name>\" <agent> \"HH:MM\" \"<prompt>\"` or `$DEMON_BIN --ctl schedule-add <name> <agent> <min> \"<prompt>\"`.\n")
+		hdr.WriteString("4. REPORTING & SECURITY: Report crisp milestones via `$DEMON_BIN --ctl report \"<status>\"`. NEVER print raw tokens or API keys.]\n")
 		if boss.AutonomousMission != "" {
 			hdr.WriteString("[Standing 24/7 Mission: " + boss.AutonomousMission + "]\n")
 		}
@@ -617,7 +707,7 @@ func (m *Manager) composePrompt(rec *TaskRecord, agent, role string, boss BossCo
 	return hdr.String()
 }
 
-func (m *Manager) buildControlEnv(rec *TaskRecord, role string, acc *pool.Account) []string {
+func (m *Manager) buildControlEnv(rec *TaskRecord, role string, acc *pool.Account, opts TaskOptions) []string {
 	env := os.Environ()
 	if acc != nil && m.Pool != nil {
 		if sbEnv, _, err := m.Pool.PrepareSandboxEnv(acc, env); err == nil {
@@ -634,6 +724,39 @@ func (m *Manager) buildControlEnv(rec *TaskRecord, role string, acc *pool.Accoun
 		"DEMON_AGENT_ROLE=" + role,
 		"DEMON_REAL_HOME=" + m.HomeDir,
 	}
+	if opts.ProfileID != "" {
+		extra = append(extra, "DEMON_AGENT_PROFILE="+opts.ProfileID)
+	}
+	if opts.CustomBaseURL != "" {
+		extra = append(extra, "DEMON_CUSTOM_BASE_URL="+opts.CustomBaseURL, "OPENAI_BASE_URL="+opts.CustomBaseURL)
+	}
+	if opts.CustomAPIKind != "" {
+		extra = append(extra, "DEMON_CUSTOM_API_KIND="+opts.CustomAPIKind)
+	}
+	if len(opts.AllowedTools) > 0 {
+		extra = append(extra, "DEMON_ALLOWED_TOOLS="+strings.Join(opts.AllowedTools, ","))
+	}
+	if len(opts.AllowedRepos) > 0 {
+		extra = append(extra, "DEMON_ALLOWED_REPOS="+strings.Join(opts.AllowedRepos, ","))
+	}
+	// Provide Kaggle credentials to agents permitted to run Kaggle Notebooks or VM Shell
+	allowKaggle := len(opts.AllowedTools) == 0 || role == "boss"
+	for _, t := range opts.AllowedTools {
+		if strings.EqualFold(strings.TrimSpace(t), "kaggle") {
+			allowKaggle = true
+			break
+		}
+	}
+	if allowKaggle {
+		tcfg := m.loadToolsConfig()
+		if tcfg.KaggleReady {
+			extra = append(extra,
+				"KAGGLE_USERNAME="+tcfg.KaggleUsername,
+				"KAGGLE_KEY="+tcfg.KaggleKey,
+				"KAGGLE_CONFIG_DIR="+filepath.Join(m.HomeDir, ".kaggle"),
+			)
+		}
+	}
 	if m.SecToken != "" {
 		extra = append(extra, "DEMON_TOKEN="+m.SecToken)
 	}
@@ -646,14 +769,18 @@ func (m *Manager) buildControlEnv(rec *TaskRecord, role string, acc *pool.Accoun
 	return append(env, extra...)
 }
 
-func (m *Manager) runAttempt(ctx context.Context, rec *TaskRecord, agent, role, fullPrompt, rawPrompt, workDir string, acc *pool.Account, model string) (int, string, error) {
+func (m *Manager) runAttempt(ctx context.Context, rec *TaskRecord, agent, role, fullPrompt, rawPrompt, workDir string, acc *pool.Account, model string, opts TaskOptions) (int, string, error) {
+	execEnv := m.buildControlEnv(rec, role, acc, opts)
+	if isAPIAgent(agent) {
+		return m.runAPIAttempt(ctx, rec, agent, opts.MindMarkdown, fullPrompt, execEnv, acc, model)
+	}
 	cmd, err := m.buildCommand(agent, fullPrompt, rawPrompt, workDir, model)
 	if err != nil {
 		return -1, "", err
 	}
 	execCmd := exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
 	execCmd.Dir = workDir
-	execCmd.Env = m.buildControlEnv(rec, role, acc)
+	execCmd.Env = execEnv
 
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -725,6 +852,8 @@ func (m *Manager) finishTask(rec *TaskRecord, status string, code int) {
 	agent := rec.Agent
 	role := rec.Role
 	taskID := rec.ID
+	profileID := rec.ProfileID
+	model := rec.Model
 	failovers := rec.Failovers
 	rec.mu.Unlock()
 	m.persistTask(rec)
@@ -747,6 +876,31 @@ func (m *Manager) finishTask(rec *TaskRecord, status string, code int) {
 			Summary:   summary,
 			CreatedAt: fin.Format(time.RFC3339),
 		})
+	}
+	if profileID != "" {
+		m.AppendThreadMessage(profileID, ThreadMessage{
+			From:    "agent",
+			Model:   model,
+			TaskID:  taskID,
+			Content: out,
+			Status:  status,
+		})
+		m.profileMu.Lock()
+		list, _ := m.loadProfilesLocked()
+		for i := range list {
+			if list[i].ID == profileID {
+				if status == "done" {
+					list[i].Status = "idle"
+				} else {
+					list[i].Status = status
+				}
+				list[i].LastSummary = summary
+				list[i].UpdatedAt = fin.Format(time.RFC3339)
+				break
+			}
+		}
+		_ = m.saveProfilesLocked(list)
+		m.profileMu.Unlock()
 	}
 }
 

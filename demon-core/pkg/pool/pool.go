@@ -24,28 +24,35 @@ var safeIDRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
 // Account represents one pooled login/API credential for any supported provider.
 type Account struct {
 	ID            string            `json:"id"`
-	Provider      string            `json:"provider"` // agy | opencode | claude | codex | dsh | github
+	Provider      string            `json:"provider"` // agy | opencode | gemini | codex | dsh | claude | custom | github
+	Kind          string            `json:"kind,omitempty"` // oauth | api_key | custom
 	Label         string            `json:"label"`
 	Email         string            `json:"email,omitempty"`
 	Model         string            `json:"model,omitempty"`
+	BaseURL       string            `json:"base_url,omitempty"`
+	CustomAPIKind string            `json:"custom_api_kind,omitempty"` // openai | anthropic | gemini
 	EnvVars       map[string]string `json:"env_vars,omitempty"`
 	TokenJSON     json.RawMessage   `json:"token_json,omitempty"`
 	Priority      int               `json:"priority"`
 	Enabled       bool              `json:"enabled"`
 	CooldownUntil int64             `json:"cooldown_until,omitempty"`
+	QuotaResetAt  string            `json:"quota_reset_at,omitempty"`
 	LastUsedAt    int64             `json:"last_used_at,omitempty"`
 	QuotaHits     int               `json:"quota_hits,omitempty"`
 	SuccessCount  int               `json:"success_count,omitempty"`
 	LastError     string            `json:"last_error,omitempty"`
 }
 
-// PublicAccount is the safe redacted view returned by HTTP APIs and PWA UI.
+// PublicAccount is the safe redacted view returned by HTTP APIs and DEAMON App.
 type PublicAccount struct {
 	ID              string   `json:"id"`
 	Provider        string   `json:"provider"`
+	Kind            string   `json:"kind,omitempty"`
 	Label           string   `json:"label"`
 	Email           string   `json:"email,omitempty"`
 	Model           string   `json:"model,omitempty"`
+	BaseURL         string   `json:"base_url,omitempty"`
+	CustomAPIKind   string   `json:"custom_api_kind,omitempty"`
 	EnvKeys         []string `json:"env_keys,omitempty"`
 	HasTokenJSON    bool     `json:"has_token_json"`
 	SecretMasked    string   `json:"secret_masked,omitempty"`
@@ -53,6 +60,7 @@ type PublicAccount struct {
 	Enabled         bool     `json:"enabled"`
 	Status          string   `json:"status"` // ready | cooldown | disabled
 	CooldownLeftSec int64    `json:"cooldown_left_sec"`
+	QuotaResetAt    string   `json:"quota_reset_at,omitempty"`
 	LastUsedAt      int64    `json:"last_used_at,omitempty"`
 	QuotaHits       int      `json:"quota_hits"`
 	SuccessCount    int      `json:"success_count"`
@@ -161,6 +169,10 @@ func normalizeProvider(p string) string {
 		return "claude"
 	case "deepseek", "deepseek-harness":
 		return "dsh"
+	case "google", "google-gemini":
+		return "gemini"
+	case "custom-api", "openai-compatible":
+		return "custom"
 	default:
 		return p
 	}
@@ -341,7 +353,7 @@ func (m *Manager) CaptureLocal() (int, error) {
 func (m *Manager) Upsert(a Account, apiKey, envKeyName string) (PublicAccount, error) {
 	a.Provider = normalizeProvider(a.Provider)
 	if a.Provider == "" {
-		return PublicAccount{}, fmt.Errorf("provider required (agy, opencode, claude, codex, dsh, github)")
+		return PublicAccount{}, fmt.Errorf("provider required (agy, opencode, gemini, codex, dsh, claude, custom, github)")
 	}
 	if a.Label == "" {
 		a.Label = a.Email
@@ -364,6 +376,23 @@ func (m *Manager) Upsert(a Account, apiKey, envKeyName string) (PublicAccount, e
 	if a.Priority == 0 {
 		a.Priority = 10
 	}
+	if a.Kind == "" {
+		if strings.TrimSpace(apiKey) != "" || len(a.EnvVars) > 0 {
+			if a.Provider == "custom" || strings.TrimSpace(a.BaseURL) != "" {
+				a.Kind = "custom"
+			} else {
+				a.Kind = "api_key"
+			}
+		} else {
+			a.Kind = "oauth"
+		}
+	}
+	if a.Provider == "gemini" && a.Model == "" {
+		a.Model = "gemini-2.5-flash"
+	}
+	if a.Provider == "custom" && a.CustomAPIKind == "" {
+		a.CustomAPIKind = "openai"
+	}
 	if a.EnvVars == nil {
 		a.EnvVars = map[string]string{}
 	}
@@ -375,6 +404,9 @@ func (m *Manager) Upsert(a Account, apiKey, envKeyName string) (PublicAccount, e
 		a.EnvVars[envName] = k
 		if a.Provider == "opencode" && envKeyName == "" && envName != "OPENCODE_API_KEY" {
 			a.EnvVars["OPENCODE_API_KEY"] = k
+		}
+		if a.Provider == "gemini" {
+			a.EnvVars["GOOGLE_API_KEY"] = k
 		}
 	}
 	if len(a.TokenJSON) > 0 && !json.Valid(a.TokenJSON) {
@@ -395,6 +427,12 @@ func (m *Manager) Upsert(a Account, apiKey, envKeyName string) (PublicAccount, e
 			}
 			if len(a.EnvVars) == 0 {
 				a.EnvVars = list[i].EnvVars
+			}
+			if a.BaseURL == "" {
+				a.BaseURL = list[i].BaseURL
+			}
+			if a.CustomAPIKind == "" {
+				a.CustomAPIKind = list[i].CustomAPIKind
 			}
 			a.SuccessCount = list[i].SuccessCount
 			a.QuotaHits = list[i].QuotaHits
@@ -420,6 +458,8 @@ func inferEnvVarName(provider, key string) string {
 	switch provider {
 	case "claude":
 		return "ANTHROPIC_API_KEY"
+	case "gemini":
+		return "GEMINI_API_KEY"
 	case "codex":
 		return "OPENAI_API_KEY"
 	case "dsh":
@@ -556,9 +596,12 @@ func toPublic(a Account, now int64) PublicAccount {
 	return PublicAccount{
 		ID:              a.ID,
 		Provider:        a.Provider,
+		Kind:            a.Kind,
 		Label:           a.Label,
 		Email:           a.Email,
 		Model:           a.Model,
+		BaseURL:         a.BaseURL,
+		CustomAPIKind:   a.CustomAPIKind,
 		EnvKeys:         keys,
 		HasTokenJSON:    len(a.TokenJSON) > 0,
 		SecretMasked:    masked,
@@ -566,6 +609,7 @@ func toPublic(a Account, now int64) PublicAccount {
 		Enabled:         a.Enabled,
 		Status:          status,
 		CooldownLeftSec: left,
+		QuotaResetAt:    a.QuotaResetAt,
 		LastUsedAt:      a.LastUsedAt,
 		QuotaHits:       a.QuotaHits,
 		SuccessCount:    a.SuccessCount,
@@ -649,14 +693,17 @@ func (m *Manager) MarkResult(id string, quotaExhausted bool, cooldownMinutes int
 			continue
 		}
 		if quotaExhausted {
+			resetAt := m.nowFn().Add(time.Duration(cooldownMinutes) * time.Minute)
 			list[i].QuotaHits++
-			list[i].CooldownUntil = m.nowFn().Add(time.Duration(cooldownMinutes) * time.Minute).Unix()
+			list[i].CooldownUntil = resetAt.Unix()
+			list[i].QuotaResetAt = resetAt.UTC().Format(time.RFC3339)
 			list[i].LastError = errMsg
 		} else if errMsg != "" {
 			list[i].LastError = errMsg
 		} else {
 			list[i].SuccessCount++
 			list[i].LastError = ""
+			list[i].QuotaResetAt = ""
 		}
 		_ = m.saveLocked(list)
 		return
@@ -770,10 +817,20 @@ func (m *Manager) PrepareSandboxEnv(acc *Account, baseEnv []string) (env []strin
 	kv["DEMON_REAL_HOME"] = m.HomeDir
 	kv["DEMON_ACCOUNT_ID"] = acc.ID
 	kv["DEMON_ACCOUNT_LABEL"] = acc.Label
+	if strings.TrimSpace(acc.BaseURL) != "" {
+		kv["DEMON_CUSTOM_BASE_URL"] = strings.TrimSpace(acc.BaseURL)
+		kv["OPENAI_BASE_URL"] = strings.TrimSpace(acc.BaseURL)
+	}
+	if strings.TrimSpace(acc.CustomAPIKind) != "" {
+		kv["DEMON_CUSTOM_API_KIND"] = strings.TrimSpace(acc.CustomAPIKind)
+	}
 	for k, v := range acc.EnvVars {
 		if strings.TrimSpace(k) != "" {
 			kv[k] = v
 		}
+	}
+	if gk := kv["GEMINI_API_KEY"]; gk != "" && kv["GOOGLE_API_KEY"] == "" {
+		kv["GOOGLE_API_KEY"] = gk
 	}
 
 	out := make([]string, 0, len(kv))
@@ -794,6 +851,7 @@ var quotaPatterns = []string{
 	"quota exceeded",
 	"exceeded your current quota",
 	"insufficient_quota",
+	"insufficient balance",
 	"credit balance is too low",
 	"billing hard limit",
 	"usage limit reached",

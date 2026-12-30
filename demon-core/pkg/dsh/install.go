@@ -179,6 +179,10 @@ func (m *Manager) ensureNode(ctx context.Context, j *installJob) (string, error)
 		if err := m.ensureTermuxPackages(ctx, j); err != nil {
 			return "", err
 		}
+	} else {
+		if err := m.ensureLinuxNode(ctx, j); err != nil {
+			return "", err
+		}
 	}
 	node := m.nodeBin()
 	if node == "" {

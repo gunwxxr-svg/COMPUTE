@@ -13,40 +13,44 @@ import (
 	"github.com/google/uuid"
 )
 
-// BossConfig controls which AI agent acts as DEAMON's Main Boss, Small Worker Subagent, failover policy, and concurrency.
+// BossConfig controls which AI agent acts as DEAMON's Main Boss, Small Worker Subagent, ordered failover chain, and concurrency.
 type BossConfig struct {
-	BossAgent         string `json:"boss_agent"`                    // auto | claude | opencode | agy | codex | dsh | shell
-	BossModel         string `json:"boss_model,omitempty"`          // optional model override for Boss
-	WorkerAgent       string `json:"worker_agent,omitempty"`        // auto | opencode | codex | agy | dsh | shell (small/fast subagent)
-	WorkerModel       string `json:"worker_model,omitempty"`        // optional model override for small workers
-	AutoFailover      bool   `json:"auto_failover"`                 // switch account & retry on 429/quota
-	CooldownMinutes   int    `json:"cooldown_minutes"`              // minutes before retrying exhausted account
-	MaxFailovers      int    `json:"max_failovers"`                 // max account switches per task
-	MaxParallel       int    `json:"max_parallel"`                  // max concurrent heavy subagent processes
-	AutonomousMission string `json:"autonomous_mission,omitempty"`  // standing 24/7 mission context
+	BossAgent         string   `json:"boss_agent"`                    // auto | opencode | gemini | agy | codex | dsh | claude | custom | shell
+	BossModel         string   `json:"boss_model,omitempty"`          // optional model override for Boss
+	WorkerAgent       string   `json:"worker_agent,omitempty"`        // auto | opencode | gemini | codex | agy | dsh | custom | shell
+	WorkerModel       string   `json:"worker_model,omitempty"`        // optional model override for small workers
+	FailoverChain     []string `json:"failover_chain,omitempty"`      // ordered Current -> NXT -> NXT promotion queue
+	CheckIntervalSec  int      `json:"check_interval_sec,omitempty"`  // proactive agent loop interval in seconds (default 15)
+	AutoFailover      bool     `json:"auto_failover"`                 // switch account & retry on 429/quota
+	CooldownMinutes   int      `json:"cooldown_minutes"`              // minutes before retrying exhausted account
+	MaxFailovers      int      `json:"max_failovers"`                 // max account switches per task
+	MaxParallel       int      `json:"max_parallel"`                  // max concurrent heavy subagent processes
+	AutonomousMission string   `json:"autonomous_mission,omitempty"`  // standing 24/7 mission context
 }
 
 // Schedule defines a persistent 24/7 autonomous job executed automatically by DEAMON
-// either on an interval, at an exact daily clock time (e.g. "09:00" IST), or once at a timestamp.
+// either on an interval, daily clock time (e.g. "09:00" IST), weekly weekdays, or once at a timestamp.
 type Schedule struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Agent           string `json:"agent"` // main, small, or specific subagent
-	Prompt          string `json:"prompt"`
-	Repo            string `json:"repo,omitempty"`
-	AccountID       string `json:"account_id,omitempty"`
-	IntervalMinutes int    `json:"interval_minutes"`
-	AtTime          string `json:"at_time,omitempty"`       // Daily HH:MM in Timezone (e.g. "09:00")
-	Timezone        string `json:"timezone,omitempty"`      // IANA TZ (default Asia/Kolkata)
-	RunAt           string `json:"run_at,omitempty"`        // One-shot RFC3339 timestamp
-	LastRunDate     string `json:"last_run_date,omitempty"` // YYYY-MM-DD in Timezone
-	Continuous      bool   `json:"continuous,omitempty"`    // High-frequency idle avoidance mode
-	OneShot         bool   `json:"one_shot,omitempty"`      // Disable automatically after execution
-	Enabled         bool   `json:"enabled"`
-	LastRunAt       string `json:"last_run_at,omitempty"`
-	NextRunAt       string `json:"next_run_at,omitempty"`
-	LastTaskID      string `json:"last_task_id,omitempty"`
-	RunCount        int    `json:"run_count"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Agent           string   `json:"agent"` // main, small, or agent profile ID / backend
+	Prompt          string   `json:"prompt"`
+	Repo            string   `json:"repo,omitempty"`
+	AccountID       string   `json:"account_id,omitempty"`
+	ScheduleType    string   `json:"schedule_type,omitempty"` // daily | weekly | one_time | interval
+	DaysOfWeek      []string `json:"days_of_week,omitempty"`  // Mon..Sun for weekly schedules
+	IntervalMinutes int      `json:"interval_minutes"`
+	AtTime          string   `json:"at_time,omitempty"`       // HH:MM in Timezone (e.g. "09:00")
+	Timezone        string   `json:"timezone,omitempty"`      // IANA TZ (default Asia/Kolkata)
+	RunAt           string   `json:"run_at,omitempty"`        // One-shot RFC3339 timestamp
+	LastRunDate     string   `json:"last_run_date,omitempty"` // YYYY-MM-DD in Timezone
+	Continuous      bool     `json:"continuous,omitempty"`    // High-frequency idle avoidance mode
+	OneShot         bool     `json:"one_shot,omitempty"`      // Disable automatically after execution
+	Enabled         bool     `json:"enabled"`
+	LastRunAt       string   `json:"last_run_at,omitempty"`
+	NextRunAt       string   `json:"next_run_at,omitempty"`
+	LastTaskID      string   `json:"last_task_id,omitempty"`
+	RunCount        int      `json:"run_count"`
 }
 
 // Report captures persistent status updates from Boss and Subagent workers.
@@ -60,14 +64,39 @@ type Report struct {
 	CreatedAt string `json:"created_at"`
 }
 
+func defaultFailoverChain() []string {
+	return []string{"opencode", "gemini", "agy", "codex", "dsh"}
+}
+
+func cleanFailoverChain(chain []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range chain {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		switch id {
+		case "opencode", "gemini", "agy", "codex", "dsh", "claude", "custom", "shell":
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return defaultFailoverChain()
+	}
+	return out
+}
+
 func defaultBossConfig() BossConfig {
 	return BossConfig{
-		BossAgent:       "auto",
-		WorkerAgent:     "auto",
-		AutoFailover:    true,
-		CooldownMinutes: 15,
-		MaxFailovers:    6,
-		MaxParallel:     3,
+		BossAgent:        "auto",
+		WorkerAgent:      "auto",
+		FailoverChain:    defaultFailoverChain(),
+		CheckIntervalSec: 15,
+		AutoFailover:     true,
+		CooldownMinutes:  15,
+		MaxFailovers:     6,
+		MaxParallel:      3,
 	}
 }
 
@@ -99,6 +128,10 @@ func (m *Manager) loadBossLocked() BossConfig {
 	if cfg.WorkerAgent == "" {
 		cfg.WorkerAgent = "auto"
 	}
+	cfg.FailoverChain = cleanFailoverChain(cfg.FailoverChain)
+	if cfg.CheckIntervalSec <= 0 {
+		cfg.CheckIntervalSec = 15
+	}
 	if cfg.CooldownMinutes <= 0 {
 		cfg.CooldownMinutes = 15
 	}
@@ -118,7 +151,7 @@ func (m *Manager) SetBossConfig(in BossConfig) (BossConfig, error) {
 		in.BossAgent = "auto"
 	}
 	switch in.BossAgent {
-	case "auto", "opencode", "agy", "claude", "codex", "dsh", "shell":
+	case "auto", "opencode", "gemini", "agy", "claude", "codex", "dsh", "custom", "shell":
 	default:
 		return BossConfig{}, fmt.Errorf("invalid boss_agent %q", in.BossAgent)
 	}
@@ -127,9 +160,13 @@ func (m *Manager) SetBossConfig(in BossConfig) (BossConfig, error) {
 		in.WorkerAgent = "auto"
 	}
 	switch in.WorkerAgent {
-	case "auto", "opencode", "agy", "claude", "codex", "dsh", "shell":
+	case "auto", "opencode", "gemini", "agy", "claude", "codex", "dsh", "custom", "shell":
 	default:
 		return BossConfig{}, fmt.Errorf("invalid worker_agent %q", in.WorkerAgent)
+	}
+	in.FailoverChain = cleanFailoverChain(in.FailoverChain)
+	if in.CheckIntervalSec <= 0 {
+		in.CheckIntervalSec = 15
 	}
 	if in.CooldownMinutes <= 0 {
 		in.CooldownMinutes = 15
@@ -237,9 +274,33 @@ func parseAtTime(at string) (int, int, error) {
 	return hh, mm, nil
 }
 
+func weekdaySet(days []string) map[time.Weekday]bool {
+	out := map[time.Weekday]bool{}
+	for _, d := range days {
+		switch strings.ToLower(strings.TrimSpace(d)) {
+		case "sun", "sunday":
+			out[time.Sunday] = true
+		case "mon", "monday":
+			out[time.Monday] = true
+		case "tue", "tues", "tuesday":
+			out[time.Tuesday] = true
+		case "wed", "wednesday":
+			out[time.Wednesday] = true
+		case "thu", "thur", "thurs", "thursday":
+			out[time.Thursday] = true
+		case "fri", "friday":
+			out[time.Friday] = true
+		case "sat", "saturday":
+			out[time.Saturday] = true
+		}
+	}
+	return out
+}
+
 func computeNextRun(s Schedule, now time.Time) (string, Schedule, error) {
 	s.AtTime = strings.TrimSpace(s.AtTime)
 	s.RunAt = strings.TrimSpace(s.RunAt)
+	s.ScheduleType = strings.ToLower(strings.TrimSpace(s.ScheduleType))
 	if strings.TrimSpace(s.Timezone) == "" {
 		s.Timezone = "Asia/Kolkata"
 	}
@@ -251,10 +312,44 @@ func computeNextRun(s Schedule, now time.Time) (string, Schedule, error) {
 			return "", s, fmt.Errorf("run_at must be RFC3339: %w", err)
 		}
 		s.OneShot = true
+		s.ScheduleType = "one_time"
 		if !s.Enabled {
 			return "", s, nil
 		}
 		return t.UTC().Format(time.RFC3339), s, nil
+	}
+
+	if len(s.DaysOfWeek) > 0 || s.ScheduleType == "weekly" {
+		s.ScheduleType = "weekly"
+		hh, mm := 9, 0
+		if s.AtTime != "" {
+			var err error
+			hh, mm, err = parseAtTime(s.AtTime)
+			if err != nil {
+				return "", s, err
+			}
+		}
+		s.AtTime = fmt.Sprintf("%02d:%02d", hh, mm)
+		if len(s.DaysOfWeek) == 0 {
+			s.DaysOfWeek = []string{now.In(loc).Weekday().String()[:3]}
+		}
+		if !s.Enabled {
+			return "", s, nil
+		}
+		allowed := weekdaySet(s.DaysOfWeek)
+		nowLoc := now.In(loc)
+		today := nowLoc.Format("2006-01-02")
+		for offset := 0; offset <= 7; offset++ {
+			cand := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day()+offset, hh, mm, 0, 0, loc)
+			if !allowed[cand.Weekday()] {
+				continue
+			}
+			if !cand.After(nowLoc) || (offset == 0 && s.LastRunDate == today) {
+				continue
+			}
+			return cand.UTC().Format(time.RFC3339), s, nil
+		}
+		return now.UTC().AddDate(0, 0, 7).Format(time.RFC3339), s, nil
 	}
 
 	if s.AtTime != "" {
@@ -263,6 +358,11 @@ func computeNextRun(s Schedule, now time.Time) (string, Schedule, error) {
 			return "", s, err
 		}
 		s.AtTime = fmt.Sprintf("%02d:%02d", hh, mm)
+		if s.OneShot {
+			s.ScheduleType = "one_time"
+		} else {
+			s.ScheduleType = "daily"
+		}
 		if !s.Enabled {
 			return "", s, nil
 		}
@@ -280,6 +380,13 @@ func computeNextRun(s Schedule, now time.Time) (string, Schedule, error) {
 			s.IntervalMinutes = 1
 		} else {
 			s.IntervalMinutes = 60
+		}
+	}
+	if s.ScheduleType == "" {
+		if s.OneShot {
+			s.ScheduleType = "one_time"
+		} else {
+			s.ScheduleType = "daily"
 		}
 	}
 	if !s.Enabled {
@@ -562,15 +669,17 @@ func (m *Manager) ServeBoss(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		var req struct {
-			BossAgent         string `json:"boss_agent"`
-			BossModel         string `json:"boss_model"`
-			WorkerAgent       string `json:"worker_agent"`
-			WorkerModel       string `json:"worker_model"`
-			AutoFailover      *bool  `json:"auto_failover"`
-			CooldownMinutes   int    `json:"cooldown_minutes"`
-			MaxFailovers      int    `json:"max_failovers"`
-			MaxParallel       int    `json:"max_parallel"`
-			AutonomousMission string `json:"autonomous_mission"`
+			BossAgent         string   `json:"boss_agent"`
+			BossModel         string   `json:"boss_model"`
+			WorkerAgent       string   `json:"worker_agent"`
+			WorkerModel       string   `json:"worker_model"`
+			FailoverChain     []string `json:"failover_chain"`
+			CheckIntervalSec  int      `json:"check_interval_sec"`
+			AutoFailover      *bool    `json:"auto_failover"`
+			CooldownMinutes   int      `json:"cooldown_minutes"`
+			MaxFailovers      int      `json:"max_failovers"`
+			MaxParallel       int      `json:"max_parallel"`
+			AutonomousMission string   `json:"autonomous_mission"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "invalid JSON"})
@@ -588,6 +697,12 @@ func (m *Manager) ServeBoss(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.WorkerModel != "" || req.WorkerAgent != "" {
 			cur.WorkerModel = strings.TrimSpace(req.WorkerModel)
+		}
+		if len(req.FailoverChain) > 0 {
+			cur.FailoverChain = cleanFailoverChain(req.FailoverChain)
+		}
+		if req.CheckIntervalSec > 0 {
+			cur.CheckIntervalSec = req.CheckIntervalSec
 		}
 		if req.AutoFailover != nil {
 			cur.AutoFailover = *req.AutoFailover

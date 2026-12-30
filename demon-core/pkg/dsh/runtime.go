@@ -45,7 +45,7 @@ func (m *Manager) env() []string {
 	return env
 }
 
-// nodeBin is the Node.js dsh runs on: Termux's package on Android, else `node` on PATH ("" when there is none).
+// nodeBin is the Node.js dsh runs on: Termux's package on Android, else managed Node 24 or `node` on PATH.
 func (m *Manager) nodeBin() string {
 	if p := m.termuxPrefix(); p != "" {
 		bin := filepath.Join(p, "bin", "node")
@@ -53,6 +53,9 @@ func (m *Manager) nodeBin() string {
 			return bin
 		}
 		return ""
+	}
+	if managed := m.managedNodeBin(); managed != "" {
+		return managed
 	}
 	bin, err := exec.LookPath("node")
 	if err != nil {
@@ -74,8 +77,7 @@ func (m *Manager) ripgrepBin() string {
 	return bin
 }
 
-// pnpmBin is the pnpm that installs dsh: Termux's package on Android (installed with nodejs), else `pnpm` on PATH
-// ("" when there is none). dsh's own plugin manager needs pnpm too.
+// pnpmBin is the pnpm that installs dsh: Termux's package on Android (installed with nodejs), else managed pnpm or `pnpm` on PATH.
 func (m *Manager) pnpmBin() string {
 	if p := m.termuxPrefix(); p != "" {
 		bin := filepath.Join(p, "bin", "pnpm")
@@ -83,6 +85,9 @@ func (m *Manager) pnpmBin() string {
 			return bin
 		}
 		return ""
+	}
+	if managed := m.managedPnpmBin(); managed != "" {
+		return managed
 	}
 	bin, err := exec.LookPath("pnpm")
 	if err != nil {

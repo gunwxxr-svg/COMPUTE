@@ -73,17 +73,23 @@ func usage() {
 	fmt.Print(`DEAMON Self-Control CLI (uses $DEMON_API_URL and $DEMON_TOKEN)
 Usage: demon --ctl <command> [args...]
 
-Agents & Boss Control:
-  agents                              List Main Boss, subagents & pool readiness
-  boss [opencode|agy|claude|codex|dsh|auto]  View or set the active Main Boss
-  delegate <agent> <prompt>           Launch subagent task in parallel
-  tasks                               List queued/running/recent tasks
-  abort <task-id>                     Abort a task
+Agents, Profiles, Minds (.md) & Boss Control:
+  agents                                       List Main Boss, backends & pool readiness
+  boss [opencode|gemini|agy|codex|dsh|auto]    View or set the active Main Boss
+  agent-list                                   List all live AgentProfiles & .md minds
+  agent-create <name> <provider> <model> [md]  Create/update a live subagent with custom .md mind
+  agent-run <profile-id> <prompt>              Delegate a tracked Boss->Subagent task
+  team-create <name> <purpose>                 Create/update a purpose-driven Agent Team
+  delegate <agent> <prompt>                    Launch raw backend subagent task in parallel
+  tasks                                        List queued/running/recent tasks
+  abort <task-id>                              Abort a task
 
-Account Pool & Quota Failover:
+Account Pool, Multi-Gemini & Quota Failover:
   pool                                List all pooled accounts & cooldown status
+  quotas                              Unified Quota & Failover Chain snapshot
   pool-reset [id]                     Reset cooldown on one or all accounts
   capture                             Capture local CLI logins into quota pool
+  kaggle-kernels                      List configured Kaggle notebooks
 
 24/7 Autonomous Scheduler & Reports:
   schedules                                   List recurring & timed jobs
@@ -99,7 +105,7 @@ External Bridges & Connectors (YouTube / Social / REST):
   connect-add <name> <kind> <url> [secret_env] Add webhook/YouTube/REST connector
   connect-run <id> [json]                     Trigger external connector
 
-20 Repos, Cloud Compute & 5TB Drive:
+Unlimited Repos, Cloud Compute & 5TB Drive:
   repos                               List configured repositories
   repo-sync <repo-id>                 Clone or pull repo
   compute <repo|auto> <task> [cmd]    Dispatch GitHub Actions worker
@@ -128,6 +134,49 @@ func Run(args []string) int {
 	switch args[0] {
 	case "agents":
 		method, path = http.MethodGet, "/api/demon/agents"
+	case "agent-list":
+		method, path = http.MethodGet, "/api/demon/agent-profiles"
+	case "agent-create":
+		if len(args) < 4 {
+			fmt.Fprintln(os.Stderr, "usage: demon --ctl agent-create <name> <provider> <model> [mind_markdown]")
+			return 2
+		}
+		mind := ""
+		if len(args) > 4 {
+			mind = strings.Join(args[4:], " ")
+		}
+		method, path = http.MethodPost, "/api/demon/agent-profiles/upsert"
+		payload = map[string]any{
+			"name":          args[1],
+			"provider":      args[2],
+			"model":         args[3],
+			"mind_markdown": mind,
+			"created_by":    "boss",
+		}
+	case "agent-run":
+		if len(args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: demon --ctl agent-run <profile-id> <prompt>")
+			return 2
+		}
+		method, path = http.MethodPost, "/api/demon/agent-profiles/"+args[1]+"/run"
+		payload = map[string]any{
+			"prompt": strings.Join(args[2:], " "),
+			"from":   "boss",
+		}
+	case "team-create":
+		if len(args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: demon --ctl team-create <name> <purpose>")
+			return 2
+		}
+		method, path = http.MethodPost, "/api/demon/teams/upsert"
+		payload = map[string]any{
+			"name":    args[1],
+			"purpose": strings.Join(args[2:], " "),
+		}
+	case "quotas":
+		method, path = http.MethodGet, "/api/demon/quotas"
+	case "kaggle-kernels":
+		method, path = http.MethodGet, "/api/demon/tools/kaggle/kernels"
 	case "boss":
 		if len(args) == 1 {
 			method, path = http.MethodGet, "/api/demon/boss"
