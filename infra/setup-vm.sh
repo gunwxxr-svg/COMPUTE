@@ -66,27 +66,27 @@ fi
 # 5. Prepare DEAMON directories & secrets template
 echo "[5/7] Setting up /opt/demon, /etc/demon, /mnt/demon-drive..."
 sudo mkdir -p /opt/demon /etc/demon /mnt/demon-drive
-sudo chown -R "$USER_NAME:$USER_NAME" /opt/demon /mnt/demon-drive
+sudo chown -R "$USER_NAME:$USER_NAME" /opt/demon /etc/demon /mnt/demon-drive
 mkdir -p "$HOME_DIR/projects" "$HOME_DIR/.demon" "$HOME_DIR/.demon_bridge" "$HOME_DIR/.gemini" "$HOME_DIR/.config/rclone"
 
 if [ ! -f /etc/demon/secrets.env ]; then
   sudo cp "$REPO_ROOT/repos/secrets.example.env" /etc/demon/secrets.env
-  RAND_TOK="$(tr -dc 'a-z0-9' </dev/urandom | head -c 12 || echo 'demon1234567')"
-  sudo sed -i "s/^DEMON_TOKEN=.*/DEMON_TOKEN=$RAND_TOK/" /etc/demon/secrets.env
+  RAND_TOK="$(python3 -c 'import secrets,string; print("".join(secrets.choice(string.ascii_lowercase+string.digits) for _ in range(12)))' 2>/dev/null || dd if=/dev/urandom bs=1 count=32 2>/dev/null | tr -dc 'a-z0-9' | cut -c1-12 || echo 'demon1234567')"
+  sed -i "s/^DEMON_TOKEN=.*/DEMON_TOKEN=$RAND_TOK/" /etc/demon/secrets.env
   case "$ROLE" in
     clone)
-      echo "DEMON_NODE_ROLE=clone-vm2" | sudo tee -a /etc/demon/secrets.env >/dev/null
+      echo "DEMON_NODE_ROLE=clone-vm2" >> /etc/demon/secrets.env
       ;;
     gcp)
-      sudo sed -i "s/^DEMON_DRIVE_MODE=.*/DEMON_DRIVE_MODE=api/" /etc/demon/secrets.env
-      echo "DEMON_NODE_ROLE=gcp-e2-brain" | sudo tee -a /etc/demon/secrets.env >/dev/null
+      sed -i "s/^DEMON_DRIVE_MODE=.*/DEMON_DRIVE_MODE=api/" /etc/demon/secrets.env
+      echo "DEMON_NODE_ROLE=gcp-e2-brain" >> /etc/demon/secrets.env
       ;;
     *)
-      echo "DEMON_NODE_ROLE=prod-vm1" | sudo tee -a /etc/demon/secrets.env >/dev/null
+      echo "DEMON_NODE_ROLE=prod-vm1" >> /etc/demon/secrets.env
       ;;
   esac
-  sudo chown "$USER_NAME:$USER_NAME" /etc/demon/secrets.env
-  sudo chmod 600 /etc/demon/secrets.env
+  chown "$USER_NAME:$USER_NAME" /etc/demon/secrets.env
+  chmod 600 /etc/demon/secrets.env
   echo "  -> Generated /etc/demon/secrets.env with DEMON_TOKEN=$RAND_TOK"
 fi
 

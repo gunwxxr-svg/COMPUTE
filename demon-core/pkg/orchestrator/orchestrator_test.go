@@ -131,3 +131,91 @@ func TestScheduleTrigger(t *testing.T) {
 		t.Fatalf("expected 1 triggered schedule, got %d", n)
 	}
 }
+
+func TestClockTimeAndOneShotSchedules(t *testing.T) {
+	home := t.TempDir()
+	m := NewManager(home, home, nil, nil, nil, nil)
+	// Fixed clock: 2026-12-30 03:00 UTC == 08:30 IST (before 09:00 IST today)
+	m.nowFn = func() time.Time {
+		return time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC)
+	}
+
+	s, err := m.UpsertSchedule(Schedule{
+		Name:     "Morning Upload",
+		Agent:    "shell",
+		Prompt:   "echo morning_ist",
+		AtTime:   "9:00",
+		Timezone: "Asia/Kolkata",
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.AtTime != "09:00" || s.NextRunAt != "2026-12-30T03:30:00Z" {
+		t.Fatalf("expected 03:30Z (09:00 IST) today, got %+v", s)
+	}
+
+	// Simulate 09:00 IST firing -> NextRunAt rolls to tomorrow 2026-12-31T03:30:00Z.
+	m.nowFn = func() time.Time {
+		return time.Date(2026, 12, 30, 3, 30, 5, 0, time.UTC)
+	}
+	rec, err := m.RunScheduleNow(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _ := m.LoadSchedules()
+	if len(list) != 1 || list[0].LastRunDate != "2026-12-30" || list[0].NextRunAt != "2026-12-31T03:30:00Z" {
+		t.Fatalf("expected tomorrow rollover, got %+v", list)
+	}
+
+	// Wait briefly for shell task to finish and check auto-created Report.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		reps := m.ListReports(10)
+		if len(reps) > 0 && reps[0].TaskID == rec.ID {
+			if reps[0].Status != "done" || !strings.Contains(reps[0].Summary, "morning_ist") {
+				t.Fatalf("unexpected auto report: %+v", reps[0])
+			}
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	// One-shot RunAt disables itself after firing.
+	one, err := m.UpsertSchedule(Schedule{
+		Name:    "One Shot Job",
+		Agent:   "shell",
+		Prompt:  "echo oneshot_ok",
+		RunAt:   "2026-12-30T03:31:00Z",
+		Enabled: true,
+	})
+	if err != nil || !one.OneShot {
+		t.Fatalf("expected one-shot schedule, got %+v err=%v", one, err)
+	}
+	if _, err := m.RunScheduleNow(one.ID); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := m.LoadSchedules()
+	foundDisabled := false
+	for _, item := range after {
+		if item.ID == one.ID && !item.Enabled && item.NextRunAt == "" {
+			foundDisabled = true
+		}
+	}
+	if !foundDisabled {
+		t.Fatalf("expected one-shot schedule to auto-disable, got %+v", after)
+	}
+}
+
+func TestBossTurboPromptDirective(t *testing.T) {
+	home := t.TempDir()
+	m := NewManager(home, home, nil, nil, nil, nil)
+	rec := &TaskRecord{ID: "task-abc12345", Agent: "opencode", Role: "boss"}
+	prompt := m.composePrompt(rec, "opencode", "boss", defaultBossConfig(), TaskOptions{Prompt: "daily youtube pipeline 9 bje"})
+	for _, want := range []string{"TURBO_FULL_ACCESS", "STRICT DELEGATOR", "gunwxxr-svg/COMPUTE", "--ctl schedule-at", "daily youtube pipeline 9 bje"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("composed Boss prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}
+

@@ -2,304 +2,362 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#ff3b5c">
-  <title>DEAMON · Control</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d13">
+  <title>DEAMON · Boss Chat</title>
   <link rel="manifest" href="/app/manifest.json">
   <link rel="icon" href="/app/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app/style.css">
 </head>
 <body>
-<header>
-  <div class="brand">
-    <img src="/app/icon.svg" alt="DEAMON">
-    <span>DEAMON</span>
-  </div>
-  <div class="row">
-    <span id="connPill" class="pill">Locked</span>
-    <button id="refreshBtn" class="sec sm">Sync</button>
-  </div>
-</header>
-
-<main>
-  <section id="authCard" class="card">
-    <h2>Connect to DEAMON</h2>
-    <p class="muted">Enter your 12-character <code>DEMON_TOKEN</code> from <code>/etc/demon/secrets.env</code> or <code>~/.demon_bridge/csrf_token.txt</code>.</p>
-    <div class="row mt">
-      <input id="tokenInput" type="password" placeholder="12-char DEMON_TOKEN" autocomplete="off">
-      <button id="loginBtn">Unlock Console</button>
+  <!-- AUTH LOCK SCREEN -->
+  <section id="authCard" class="auth-wrap">
+    <div class="auth-card">
+      <div class="brand-big">
+        <img src="/app/icon.svg" alt="DEAMON">
+        <div>
+          <h1>DEAMON</h1>
+          <p class="muted">24/7 Autonomous Super-Agent · Created by X</p>
+        </div>
+      </div>
+      <p class="muted mt">Enter your <code>DEMON_TOKEN</code> (from <code>/etc/demon/secrets.env</code> or <code>~/.demon_bridge/csrf_token.txt</code>) to open Boss Chat.</p>
+      <input id="tokenInput" type="password" class="mt" placeholder="12-char DEMON_TOKEN" autocomplete="off">
+      <button id="loginBtn" class="btn primary full mt">Unlock DEAMON</button>
+      <p id="authErr" class="err mt"></p>
     </div>
-    <p id="authErr" class="muted mt" style="color:var(--bad)"></p>
   </section>
 
-  <div id="appBody" class="hidden">
-    <!-- TAB 1: SUPER-AGENT BOSS & PARALLEL SUBAGENTS -->
-    <section id="tab-agents" class="tab-panel">
-      <div class="card">
-        <div class="row between">
-          <h3>Super-Agent Boss & Pool Config</h3>
-          <button id="ctxBtn" class="sec sm">Blueprint</button>
-        </div>
-        <div class="row mt">
-          <select id="bossAgent" style="flex:2">
-            <option value="auto">Main Boss: Auto-Pick</option>
-            <option value="opencode">Main Boss: OpenCode</option>
-            <option value="agy">Main Boss: Antigravity (agy)</option>
-            <option value="claude">Main Boss: Claude Code</option>
-            <option value="codex">Main Boss: Codex</option>
-            <option value="dsh">Main Boss: DeepSeek Harness</option>
-            <option value="shell">Main Boss: VM Shell</option>
-          </select>
-          <input id="bossMaxParallel" type="number" min="1" max="12" value="3" placeholder="Parallel" style="flex:1">
-        </div>
-        <div class="row mt">
-          <input id="bossModel" placeholder="Optional Boss model override (e.g. anthropic/claude-sonnet-4)" style="flex:2">
-          <label class="row" style="font-size:12px"><input id="bossAutoFailover" type="checkbox" checked> Auto-Failover</label>
-        </div>
-        <input id="bossMission" class="mt" placeholder="Standing 24/7 Boss Mission (optional goal injected into Boss context)">
-        <div class="row mt">
-          <button id="saveBossBtn" class="sm">Save Boss Config</button>
-          <span id="bossMsg" class="muted"></span>
-        </div>
-        <div id="agentGrid" class="grid mt"></div>
-      </div>
-
-      <div class="card">
-        <h3>Run Boss / Parallel Subagents</h3>
-        <div class="row mt">
-          <select id="taskAgent" style="flex:1">
-            <option value="main">DEAMON Boss (Selected Engine)</option>
-            <option value="opencode">Subagent: OpenCode</option>
-            <option value="agy">Subagent: Antigravity (agy)</option>
-            <option value="claude">Subagent: Claude Code</option>
-            <option value="codex">Subagent: Codex</option>
-            <option value="dsh">Subagent: DeepSeek Harness</option>
-            <option value="shell">Direct VM Bash Shell</option>
-          </select>
-          <select id="taskAccount" style="flex:1">
-            <option value="">Auto Failover Pool</option>
-          </select>
-        </div>
-        <div class="row mt">
-          <select id="taskRepo" style="flex:1">
-            <option value="">Default Workspace</option>
-          </select>
-          <input id="taskModel" placeholder="Model override (optional)" style="flex:1">
-        </div>
-        <textarea id="taskPrompt" class="mt" placeholder="Give DEAMON Boss or a Subagent any task. Boss has $DEMON_BIN --ctl access to delegate parallel subagents, rotate pool accounts, run cloud workers, and self-upgrade..."></textarea>
-        <div class="row mt">
-          <button id="runTaskBtn">Execute Task</button>
-          <button id="runBatchBtn" class="sec">Run Parallel Batch</button>
-          <span id="taskMsg" class="muted"></span>
-        </div>
-        <div class="row mt" style="font-size:12px">
-          <span class="muted">Parallel batch targets:</span>
-          <label><input type="checkbox" class="batch-ag" value="opencode" checked> opencode</label>
-          <label><input type="checkbox" class="batch-ag" value="agy" checked> agy</label>
-          <label><input type="checkbox" class="batch-ag" value="claude"> claude</label>
-          <label><input type="checkbox" class="batch-ag" value="codex"> codex</label>
-          <label><input type="checkbox" class="batch-ag" value="dsh"> dsh</label>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3>24/7 Autonomous Scheduler</h3>
-        <div class="row mt">
-          <input id="schedName" placeholder="Job name" style="flex:2">
-          <select id="schedAgent" style="flex:1">
-            <option value="main">Boss</option>
-            <option value="opencode">opencode</option>
-            <option value="agy">agy</option>
-            <option value="claude">claude</option>
-            <option value="codex">codex</option>
-            <option value="shell">shell</option>
-          </select>
-          <input id="schedInterval" type="number" min="1" value="60" placeholder="Min" style="flex:1">
-        </div>
-        <div class="row mt">
-          <input id="schedPrompt" placeholder="Recurring prompt or command run every N minutes 24/7" style="flex:3">
-          <button id="addSchedBtn" class="sm">Add 24/7 Job</button>
-        </div>
-        <div id="schedList" class="mt"></div>
-      </div>
-
-      <div class="card">
-        <h3>Active & Recent Tasks</h3>
-        <div id="taskList" class="mt"></div>
-      </div>
-    </section>
-
-    <!-- TAB 2: REAL-TIME STREAMING LOGS -->
-    <section id="tab-logs" class="tab-panel hidden">
-      <div class="card">
-        <div class="row between">
-          <h3>Live Streaming Console</h3>
-          <span id="logStatusPill" class="pill warn">Idle</span>
-        </div>
-        <div class="row mt">
-          <select id="logFilter" style="flex:1">
-            <option value="">All Sources</option>
-            <option value="orchestrator">orchestrator</option>
-            <option value="pool">pool / failover</option>
-            <option value="scheduler">scheduler</option>
-            <option value="system">system</option>
-          </select>
-          <label class="row" style="font-size:12px"><input id="logAutoScroll" type="checkbox" checked> Auto-scroll</label>
-          <button id="tailJournalBtn" class="sec sm">Systemd Journal</button>
-          <button id="clearLogBtn" class="sec sm">Clear</button>
-        </div>
-        <pre id="logConsole" class="console mt">Waiting for live stream...</pre>
-      </div>
-    </section>
-
-    <!-- TAB 3: 20 REPOS & GENERAL CLOUD COMPUTE -->
-    <section id="tab-repos" class="tab-panel hidden">
-      <div class="card">
-        <div class="row between">
-          <h3>Cloud Workers (20 Repos · Optional Drive Upload)</h3>
-          <span id="repoSummary" class="pill">0 / 20</span>
-        </div>
-        <div class="row mt">
-          <select id="computeRepo"><option value="auto">Auto Round-Robin Worker</option></select>
-          <select id="computeAccount">
-            <option value="">Any Account (acct1/2/3)</option>
-            <option value="acct1">acct1</option>
-            <option value="acct2">acct2</option>
-            <option value="acct3">acct3</option>
-          </select>
-          <input id="computeTask" placeholder="Job label (e.g. build-task, sync-job)">
-          <input id="computeSourceUrl" placeholder="Direct URL (optional: streams straight to Drive via rclone)">
-          <div class="row" style="width:100%">
-            <input id="computeDriveDest" value="daily" placeholder="Drive folder (e.g. daily)" style="flex:2">
-            <input id="computeChunkMB" value="0" type="number" min="0" max="5000" placeholder="Split MB (0 = No Limit)" style="flex:1">
+  <!-- MAIN APP SHELL (Eta / AntiGem Chat-First Layout) -->
+  <div id="appBody" class="shell hidden">
+    <!-- SLIDE-OUT 3-LINE DRAWER -->
+    <div id="drawerBackdrop" class="backdrop hidden"></div>
+    <aside id="drawer" class="drawer">
+      <div class="drawer-head">
+        <div class="brand-sm">
+          <img src="/app/icon.svg" alt="DEAMON">
+          <div>
+            <strong>DEAMON</strong>
+            <div class="sub muted" id="drawerBossTag">Boss: auto · Turbo</div>
           </div>
-          <textarea id="computeCommand" placeholder="Custom command on GitHub worker (any automation/build/script; outputs in $DEMON_WORK_DIR go to Drive)"></textarea>
-          <button id="dispatchBtn">Dispatch Cloud Worker</button>
-          <button id="syncSecretsBtn" class="sec sm">Push Rclone Secret to All Repos</button>
         </div>
-        <pre id="computeOut" class="hidden"></pre>
+        <button id="drawerCloseBtn" class="icon-btn" aria-label="Close menu">✕</button>
       </div>
 
-      <div class="card">
-        <h3>Recent Workflow Runs</h3>
-        <div id="runsList" class="mt muted">Loading...</div>
+      <div class="drawer-actions">
+        <button id="newChatBtn" class="btn primary full sm">+ New Boss Chat</button>
+        <input id="threadSearch" class="search-inp mt-sm" placeholder="Search Boss & Subagent chats...">
       </div>
 
-      <div class="card">
-        <h3>20-Repo Registry & Missions</h3>
-        <div id="reposList" class="mt"></div>
-      </div>
-    </section>
+      <div class="drawer-scroll">
+        <div class="sec-label">BOSS &amp; SUBAGENT THREADS</div>
+        <div id="threadTree" class="thread-tree"></div>
 
-    <!-- TAB 4: MULTI-ACCOUNT QUOTA POOL & OAUTH -->
-    <section id="tab-auth" class="tab-panel hidden">
-      <div class="card">
-        <div class="row between">
-          <h3>Unified Quota Pool (Auto-Failover)</h3>
-          <button id="resetCooldownBtn" class="sec sm">Reset Cooldowns</button>
+        <div class="sec-label mt">TOOLS &amp; SYSTEM PANELS</div>
+        <nav class="drawer-nav">
+          <button class="nav-item" data-sheet="agents"><span>🔑</span><span>Agents, Install &amp; Logins</span></button>
+          <button class="nav-item" data-sheet="schedules"><span>⏰</span><span>24/7 Clock Schedules &amp; Reports</span></button>
+          <button class="nav-item" data-sheet="connectors"><span>🔌</span><span>YouTube / Web Bridges</span></button>
+          <button class="nav-item" data-sheet="repos"><span>⚡</span><span>20 Repos &amp; Cloud Compute</span></button>
+          <button class="nav-item" data-sheet="drive"><span>☁️</span><span>5 TB Google Drive</span></button>
+          <button class="nav-item" data-sheet="console"><span>📟</span><span>Live Logs, Boss &amp; VM</span></button>
+        </nav>
+      </div>
+
+      <div class="drawer-foot">
+        <span id="connPill" class="pill ok">Online</span>
+        <button id="lockBtn" class="btn ghost sm">Lock</button>
+      </div>
+    </aside>
+
+    <!-- CHAT MAIN VIEW -->
+    <div class="chat-stage">
+      <header class="topbar">
+        <button id="menuBtn" class="icon-btn" aria-label="Open menu">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+
+        <div class="top-title" id="headerTitleBtn" title="Tap to configure Main Boss">
+          <div class="row center gap-xs">
+            <span class="dot live" id="topDot"></span>
+            <strong id="chatTitle">DEAMON Main Boss</strong>
+            <span class="badge" id="bossEngineBadge">auto</span>
+          </div>
+          <div class="muted tiny" id="chatSubTitle">Turbo Mode · Delegates to Subagents &amp; 20 Repos</div>
         </div>
-        <div id="poolSummaryRow" class="row mt"></div>
-        <div class="row mt">
-          <button id="captureLocalBtn" class="sec sm">Capture Local CLI Logins</button>
-          <button id="syncAgyPoolBtn" class="sec sm">Sync AGY → Pool</button>
-        </div>
-        <div id="poolList" class="mt"></div>
+
+        <button id="quickNewBtn" class="icon-btn" title="New Boss Chat">+</button>
+      </header>
+
+      <!-- PARENT BREADCRUMB WHEN VIEWING SUBAGENT THREAD -->
+      <div id="subThreadBar" class="sub-bar hidden">
+        <span id="subThreadLabel" class="tiny">Viewing Subagent thread</span>
+        <button id="backBossBtn" class="btn ghost xs">← Back to Main Boss</button>
       </div>
 
-      <div class="card">
-        <h3>Add Account / API Key to Pool (5–10+ Accounts)</h3>
-        <div class="row mt">
-          <select id="poolProvider" style="flex:1">
-            <option value="opencode">opencode</option>
-            <option value="agy">agy (Google)</option>
-            <option value="claude">claude</option>
-            <option value="codex">codex</option>
-            <option value="dsh">dsh (DeepSeek)</option>
-            <option value="github">github</option>
+      <!-- REPORTS BANNER -->
+      <div id="reportBanner" class="report-bar hidden">
+        <span class="badge ok">REPORT</span>
+        <span id="reportText" class="tiny truncate"></span>
+        <button id="openReportsBtn" class="btn ghost xs">All</button>
+      </div>
+
+      <!-- MESSAGES & INLINE DELEGATION TREE -->
+      <main id="chatStream" class="chat-stream"></main>
+
+      <!-- COMPOSER -->
+      <footer class="composer-wrap">
+        <div class="composer-meta">
+          <select id="composeAgent" class="pill-select">
+            <option value="main">Boss (Auto-Delegate)</option>
+            <option value="opencode">Direct: OpenCode</option>
+            <option value="claude">Direct: Claude</option>
+            <option value="codex">Direct: Codex</option>
+            <option value="agy">Direct: AGY</option>
+            <option value="dsh">Direct: DeepSeek</option>
+            <option value="shell">Direct: VM Shell</option>
           </select>
-          <input id="poolLabel" placeholder="Label (e.g. Acct #2)" style="flex:1">
+          <select id="composeRepo" class="pill-select">
+            <option value="">Workspace: Default</option>
+          </select>
+          <button id="quickTimeBtn" class="btn ghost xs" title="Schedule daily IST time job">⏰ Time</button>
         </div>
-        <div class="row mt">
-          <input id="poolEmail" placeholder="Email / Identifier (optional)" style="flex:1">
-          <input id="poolModel" placeholder="Model override (optional)" style="flex:1">
-          <input id="poolPriority" type="number" value="10" placeholder="Priority" style="width:78px">
+        <div class="composer-box">
+          <textarea id="chatInput" rows="1" placeholder="Message DEAMON Boss (e.g. '9 bje daily YT pipeline chalao' or build tasks)..."></textarea>
+          <button id="sendBtn" class="send-btn" aria-label="Send">↑</button>
         </div>
-        <input id="poolEnvKey" class="mt" placeholder="Optional Env Key name (auto-detected if blank, e.g. OPENROUTER_API_KEY)">
-        <textarea id="poolSecretInput" class="mt" placeholder="Paste API Key (sk-..., gsk_..., AIza...) OR full Auth Token JSON ({...})"></textarea>
-        <div class="row mt">
-          <button id="addPoolBtn">Save to Failover Pool</button>
-          <span id="poolMsg" class="muted"></span>
-        </div>
-      </div>
+      </footer>
+    </div>
 
-      <div class="card">
-        <h3>AGY Multi-Account Vault</h3>
-        <div id="agyAccountsView" class="mt muted">Loading...</div>
-        <div class="row mt">
-          <button id="agySaveBtn" class="sec sm">Save Current</button>
-          <button id="agyClearBtn" class="sec sm">Sign Out Locally</button>
+    <!-- SYSTEM SHEET MODAL (Agents/Login, Schedules/Reports, Connectors, Repos, Drive, Logs/VM) -->
+    <div id="sheetOverlay" class="sheet-overlay hidden">
+      <div class="sheet">
+        <div class="sheet-head">
+          <strong id="sheetTitle">Panel</strong>
+          <div class="row gap-xs">
+            <button id="refreshSheetBtn" class="btn ghost xs">Sync</button>
+            <button id="closeSheetBtn" class="icon-btn">✕</button>
+          </div>
         </div>
-        <textarea id="agyTokenJson" class="mt" placeholder='Direct import jetski-standalone-oauth-token JSON: {"id_token_email":"you@gmail.com","token":{"refresh_token":"..."}}'></textarea>
-        <div class="row mt">
-          <button id="agyImportBtn" class="sm">Import AGY JSON</button>
-          <button id="agyStartOauthBtn" class="sec sm">Start Google Login</button>
-          <a id="agyOauthLink" class="pill ok hidden" target="_blank" rel="noopener">Open Sign-In</a>
-        </div>
-        <div class="row mt">
-          <input id="agyCallbackUrl" placeholder="Paste localhost redirect callback URL here" style="flex:2">
-          <button id="agyFinishOauthBtn" class="sm">Complete Login</button>
-        </div>
-        <p id="agyAuthMsg" class="muted mt"></p>
-      </div>
-    </section>
+        <div id="sheetBody" class="sheet-body">
+          <!-- SHEET: AGENTS & LOGINS -->
+          <section id="sheet-agents" class="sheet-sec hidden">
+            <div class="card">
+              <h3>Main Boss Engine &amp; Concurrency</h3>
+              <div class="row gap-sm mt-sm">
+                <select id="bossAgent" style="flex:2">
+                  <option value="auto">Main Boss: Auto-Pick</option>
+                  <option value="opencode">Main Boss: OpenCode</option>
+                  <option value="agy">Main Boss: Antigravity (agy)</option>
+                  <option value="claude">Main Boss: Claude Code</option>
+                  <option value="codex">Main Boss: Codex</option>
+                  <option value="dsh">Main Boss: DeepSeek</option>
+                  <option value="shell">Main Boss: VM Shell</option>
+                </select>
+                <input id="bossMaxParallel" type="number" min="1" max="12" value="3" style="flex:1" title="Max parallel subagents">
+              </div>
+              <input id="bossModel" class="mt-sm" placeholder="Optional Boss model override">
+              <input id="bossMission" class="mt-sm" placeholder="Standing 24/7 Mission (never-idle context)">
+              <div class="row between mt-sm">
+                <label class="row gap-xs tiny"><input id="bossAutoFailover" type="checkbox" checked> Auto-Failover Quota Pool</label>
+                <button id="saveBossBtn" class="btn primary sm">Save Boss</button>
+              </div>
+              <div id="bossMsg" class="tiny muted mt-xs"></div>
+            </div>
 
-    <!-- TAB 5: 5TB GOOGLE DRIVE -->
-    <section id="tab-drive" class="tab-panel hidden">
-      <div class="card">
-        <div class="row between">
-          <h3>5TB Google Drive & VM Disk</h3>
-          <button id="backupBtn" class="sm">Backup State Now</button>
-        </div>
-        <div id="driveStats" class="mt"></div>
-      </div>
-      <div class="card">
-        <div class="row between">
-          <h3>Drive Browser (<span id="drivePath">/</span>)</h3>
-          <button id="driveRootBtn" class="sec sm">Root</button>
-        </div>
-        <div id="driveFiles" class="mt"></div>
-      </div>
-    </section>
+            <div class="card">
+              <div class="row between">
+                <h3>Installed CLI Engines &amp; Quick Install</h3>
+              </div>
+              <div id="agentGrid" class="agent-grid mt-sm"></div>
+            </div>
 
-    <!-- TAB 6: VM CLUSTER & SELF-UPGRADE -->
-    <section id="tab-cluster" class="tab-panel hidden">
-      <div class="card">
-        <h3>VM-1 (Brain) & Canary Self-Upgrade</h3>
-        <div id="clusterView" class="mt"></div>
-        <div class="row mt">
-          <button id="cloneSyncBtn" class="sec">Sync Repo to VM-2</button>
-          <button id="upgradeBtn">Canary Self-Upgrade</button>
-          <button id="rollbackBtn" class="warn">Rollback .prev</button>
+            <div class="card">
+              <h3>AGY OAuth Login (Same AntiGem Flow)</h3>
+              <div class="row gap-sm mt-sm">
+                <button id="agyStartLoginBtn" class="btn primary sm">Start Google Login</button>
+                <button id="capturePoolBtn" class="btn sec sm">Auto-Capture CLI Logins</button>
+              </div>
+              <div id="agyLoginBox" class="hidden mt-sm">
+                <div class="tiny muted">1. Open URL &amp; sign in, 2. Paste final localhost redirect URL below:</div>
+                <a id="agyAuthUrl" href="#" target="_blank" class="link-box mt-xs"></a>
+                <div class="row gap-sm mt-xs">
+                  <input id="agyCallbackUrl" placeholder="Paste http://127.0.0.1:... callback URL">
+                  <button id="agySubmitCallbackBtn" class="btn primary sm">Complete</button>
+                </div>
+              </div>
+              <div id="agyLoginMsg" class="tiny muted mt-xs"></div>
+            </div>
+
+            <div class="card">
+              <h3>Unified Account Quota Pool (API Keys / OAuth Failover)</h3>
+              <div class="row gap-sm mt-sm">
+                <select id="poolProv" style="flex:1">
+                  <option value="opencode">opencode</option>
+                  <option value="agy">agy</option>
+                  <option value="claude">claude</option>
+                  <option value="codex">codex</option>
+                  <option value="dsh">dsh</option>
+                  <option value="github">github</option>
+                </select>
+                <input id="poolLabel" placeholder="Label (e.g. Acct-1)" style="flex:1.5">
+              </div>
+              <div class="row gap-sm mt-sm">
+                <input id="poolEnvVar" placeholder="Env Var (e.g. OPENAI_API_KEY)" style="flex:1">
+                <input id="poolPriority" type="number" value="1" min="1" style="flex:0.4">
+              </div>
+              <input id="poolSecret" type="password" class="mt-sm" placeholder="API key / token (stored chmod 600 on VM)">
+              <div class="row gap-sm mt-sm">
+                <button id="poolSaveBtn" class="btn primary sm">Save to Pool</button>
+                <button id="poolResetBtn" class="btn sec sm">Reset Cooldowns</button>
+              </div>
+              <div id="poolMsg" class="tiny muted mt-xs"></div>
+              <div id="poolList" class="list mt-sm"></div>
+            </div>
+          </section>
+
+          <!-- SHEET: SCHEDULES & REPORTS -->
+          <section id="sheet-schedules" class="sheet-sec hidden">
+            <div class="card">
+              <h3>Add 24/7 Clock-Time or Interval Job</h3>
+              <div class="row gap-sm mt-sm">
+                <input id="schedName" placeholder="Job name (e.g. Daily YT Sync)" style="flex:2">
+                <select id="schedAgent" style="flex:1">
+                  <option value="main">Main Boss</option>
+                  <option value="opencode">opencode</option>
+                  <option value="claude">claude</option>
+                  <option value="codex">codex</option>
+                  <option value="agy">agy</option>
+                  <option value="shell">shell</option>
+                </select>
+              </div>
+              <div class="row gap-sm mt-sm">
+                <input id="schedAtTime" placeholder="Daily IST HH:MM (e.g. 09:00)" style="flex:1">
+                <input id="schedMins" type="number" value="0" min="0" placeholder="OR every N min" style="flex:1">
+              </div>
+              <textarea id="schedPrompt" rows="2" class="mt-sm" placeholder="Exact instruction DEAMON executes automatically 24/7..."></textarea>
+              <button id="saveSchedBtn" class="btn primary sm mt-sm">Save 24/7 Schedule</button>
+              <div id="schedMsg" class="tiny muted mt-xs"></div>
+              <div id="schedList" class="list mt-sm"></div>
+            </div>
+
+            <div class="card">
+              <h3>Continuous Boss &amp; Subagent Reports</h3>
+              <div id="reportList" class="list mt-sm"></div>
+            </div>
+          </section>
+
+          <!-- SHEET: CONNECTORS / YOUTUBE / WEBHOOKS -->
+          <section id="sheet-connectors" class="sheet-sec hidden">
+            <div class="card">
+              <h3>External Internet Bridges (YouTube / Social / Webhook)</h3>
+              <p class="tiny muted">Connect external APIs, webhooks, n8n, or YouTube Data API endpoints. Secrets are stored encrypted/masked in <code>~/.demon/connectors_secrets.json</code> (chmod 600).</p>
+              <div class="row gap-sm mt-sm">
+                <input id="connName" placeholder="Bridge Name (e.g. YouTube Upload)" style="flex:1.5">
+                <select id="connKind" style="flex:1">
+                  <option value="youtube">youtube</option>
+                  <option value="social">social</option>
+                  <option value="webhook">webhook</option>
+                  <option value="custom">custom</option>
+                </select>
+              </div>
+              <input id="connEndpoint" class="mt-sm" placeholder="HTTPS Webhook or Upload Endpoint URL">
+              <div class="row gap-sm mt-sm">
+                <input id="connSecret" type="password" placeholder="Bearer token / API key" style="flex:1.5">
+                <input id="connSecretEnv" placeholder="OR env var name" style="flex:1">
+              </div>
+              <button id="connSaveBtn" class="btn primary sm mt-sm">Save Bridge</button>
+              <div id="connMsg" class="tiny muted mt-xs"></div>
+              <div id="connList" class="list mt-sm"></div>
+            </div>
+          </section>
+
+          <!-- SHEET: REPOS & GITHUB COMPUTE -->
+          <section id="sheet-repos" class="sheet-sec hidden">
+            <div class="card">
+              <h3>Dispatch Zero-Egress GitHub Cloud Compute</h3>
+              <div class="row gap-sm mt-sm">
+                <select id="computeRepo" style="flex:1.5"><option value="auto">Auto-Pick Compute Repo</option></select>
+                <input id="computeTask" value="custom" placeholder="Task tag" style="flex:1">
+              </div>
+              <input id="computeSrc" class="mt-sm" placeholder="Optional Source URL (fetched inside GitHub worker, 0 VM egress)">
+              <input id="computeDest" class="mt-sm" placeholder="Drive destination (e.g. DEAMON/videos)">
+              <textarea id="computeCmd" rows="2" class="mt-sm" placeholder="Optional worker shell command"></textarea>
+              <div class="row gap-sm mt-sm">
+                <input id="computeChunk" value="0" placeholder="Chunk MB (0=full)" style="flex:0.6">
+                <button id="dispatchBtn" class="btn primary sm">Dispatch Worker</button>
+                <button id="syncSecretsBtn" class="btn sec sm">Sync Drive Secrets</button>
+              </div>
+              <div id="computeMsg" class="tiny muted mt-xs"></div>
+              <div id="runsList" class="list mt-sm"></div>
+            </div>
+
+            <div class="card">
+              <h3>20 GitHub Repositories</h3>
+              <div class="row gap-sm mt-sm">
+                <input id="repoId" placeholder="ID" style="flex:0.8">
+                <input id="repoUrl" placeholder="https://github.com/owner/repo.git" style="flex:2">
+              </div>
+              <div class="row gap-sm mt-sm">
+                <select id="repoAccount" style="flex:1">
+                  <option value="acct1">acct1</option>
+                  <option value="acct2">acct2</option>
+                  <option value="acct3">acct3</option>
+                </select>
+                <input id="repoPurpose" placeholder="Role / purpose" style="flex:1.5">
+                <button id="addRepoBtn" class="btn primary sm">Add Repo</button>
+              </div>
+              <div id="repoList" class="list mt-sm"></div>
+            </div>
+          </section>
+
+          <!-- SHEET: 5TB GOOGLE DRIVE -->
+          <section id="sheet-drive" class="sheet-sec hidden">
+            <div class="card">
+              <div class="row between">
+                <h3>5 TB Google Drive (<code>gdrive:</code>)</h3>
+                <button id="driveBackupBtn" class="btn primary sm">Backup State</button>
+              </div>
+              <div id="driveQuota" class="tiny muted mt-xs">Loading storage...</div>
+              <div class="row gap-sm mt-sm">
+                <button id="driveUpBtn" class="btn sec xs">Up</button>
+                <input id="drivePathInput" placeholder="Subfolder path (e.g. DEAMON)">
+                <button id="driveGoBtn" class="btn primary xs">Open</button>
+              </div>
+              <div id="driveMsg" class="tiny muted mt-xs"></div>
+              <div id="driveList" class="list mt-sm"></div>
+            </div>
+          </section>
+
+          <!-- SHEET: LIVE LOGS & VM CLUSTER -->
+          <section id="sheet-console" class="sheet-sec hidden">
+            <div class="card">
+              <div class="row between">
+                <h3>Live Daemon Log Stream</h3>
+                <span id="logStatusPill" class="pill warn">Offline</span>
+              </div>
+              <input id="logFilter" class="mt-sm" placeholder="Filter source/level (e.g. boss, failover, REPORT)">
+              <pre id="logConsole" class="console mt-sm">Connecting...</pre>
+            </div>
+            <div class="card">
+              <h3>VM-1 Brain &amp; Canary Self-Upgrade</h3>
+              <div id="vm1Status" class="tiny muted mt-xs">Loading VM metrics...</div>
+              <div class="row gap-sm mt-sm">
+                <button id="ctxBtn" class="btn sec sm">System Blueprint</button>
+                <button id="upgradeBtn" class="btn primary sm">Upgrade VM-1</button>
+                <button id="rollbackBtn" class="btn danger sm">Rollback</button>
+              </div>
+              <div id="clusterMsg" class="tiny muted mt-xs"></div>
+              <pre id="blueprintBox" class="console hidden mt-sm"></pre>
+            </div>
+          </section>
         </div>
-        <pre id="clusterOut" class="hidden"></pre>
       </div>
-      <div class="card">
-        <h3>Mobile Session</h3>
-        <button id="logoutAppBtn" class="warn sm">Lock / Clear Saved Token</button>
-      </div>
-    </section>
+    </div>
   </div>
-</main>
-
-<nav id="tabBar" class="tabs hidden">
-  <button data-tab="agents" class="active">Boss</button>
-  <button data-tab="logs">Logs</button>
-  <button data-tab="repos">Repos</button>
-  <button data-tab="auth">Pool</button>
-  <button data-tab="drive">Drive</button>
-  <button data-tab="cluster">VM</button>
-</nav>
-
-<script src="/app/app.js"></script>
+  <script src="/app/app.js"></script>
 </body>
 </html>

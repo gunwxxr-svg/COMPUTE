@@ -26,6 +26,7 @@ import (
 	"demon-agent/pkg/codex"
 	"demon-agent/pkg/compute"
 	"demon-agent/pkg/config"
+	"demon-agent/pkg/connectors"
 	"demon-agent/pkg/demonctl"
 	"demon-agent/pkg/devicelink"
 	"demon-agent/pkg/dsh"
@@ -667,6 +668,7 @@ func run(options devicelink.Options, args []string) int {
 	computeMgr := compute.NewManager(cfg.HomeDir, repoMgr)
 	clusterMgr := cluster.NewManager(cfg.HomeDir, repoMgr)
 	storageMgr := storage.NewManager(cfg.HomeDir)
+	connMgr := connectors.NewManager(cfg.HomeDir, logHub)
 	selfAwareMgr := selfaware.NewManager(cfg.HomeDir, cfg.WorkspaceDir, cfg.Port, repoMgr, clusterMgr, storageMgr)
 	orchMgr := orchestrator.NewManager(
 		cfg.HomeDir,
@@ -723,6 +725,9 @@ func run(options devicelink.Options, args []string) int {
 	mux.HandleFunc("/api/demon/boss", orchMgr.ServeBoss)
 	mux.HandleFunc("/api/demon/schedules", orchMgr.ServeSchedules)
 	mux.HandleFunc("/api/demon/schedules/", orchMgr.ServeSchedules)
+	mux.HandleFunc("/api/demon/reports", orchMgr.ServeReports)
+	mux.Handle("/api/demon/connectors", connMgr)
+	mux.Handle("/api/demon/connectors/", connMgr)
 	mux.Handle("/api/demon/repos", repoMgr)
 	mux.Handle("/api/demon/repos/", repoMgr)
 	mux.Handle("/api/demon/compute/", computeMgr)

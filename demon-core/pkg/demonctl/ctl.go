@@ -85,10 +85,19 @@ Account Pool & Quota Failover:
   pool-reset [id]                     Reset cooldown on one or all accounts
   capture                             Capture local CLI logins into quota pool
 
-24/7 Autonomous Scheduler:
-  schedules                           List recurring jobs
+24/7 Autonomous Scheduler & Reports:
+  schedules                                   List recurring & timed jobs
   schedule-add <name> <agent> <min> <prompt>  Schedule recurring task every N min
-  schedule-run <id>                   Trigger scheduled job immediately
+  schedule-at <name> <agent> <HH:MM> <prompt> Schedule daily IST clock-time job
+  schedule-once <name> <agent> <RFC3339> <prompt> Schedule one-shot job
+  schedule-run <id>                           Trigger scheduled job immediately
+  report <summary>                            Log a persistent Boss status report
+  reports                                     View recent Boss & Subagent reports
+
+External Bridges & Connectors (YouTube / Social / REST):
+  connect                                     List configured external bridges
+  connect-add <name> <kind> <url> [secret_env] Add webhook/YouTube/REST connector
+  connect-run <id> [json]                     Trigger external connector
 
 20 Repos, Cloud Compute & 5TB Drive:
   repos                               List configured repositories
@@ -177,6 +186,34 @@ func Run(args []string) int {
 			"prompt":           strings.Join(args[4:], " "),
 			"enabled":          true,
 		}
+	case "schedule-at":
+		if len(args) < 5 {
+			fmt.Fprintln(os.Stderr, "usage: demon --ctl schedule-at <name> <agent> <HH:MM> <prompt>")
+			return 2
+		}
+		method, path = http.MethodPost, "/api/demon/schedules/upsert"
+		payload = map[string]any{
+			"name":     args[1],
+			"agent":    args[2],
+			"at_time":  args[3],
+			"timezone": "Asia/Kolkata",
+			"prompt":   strings.Join(args[4:], " "),
+			"enabled":  true,
+		}
+	case "schedule-once":
+		if len(args) < 5 {
+			fmt.Fprintln(os.Stderr, "usage: demon --ctl schedule-once <name> <agent> <RFC3339> <prompt>")
+			return 2
+		}
+		method, path = http.MethodPost, "/api/demon/schedules/upsert"
+		payload = map[string]any{
+			"name":     args[1],
+			"agent":    args[2],
+			"run_at":   args[3],
+			"one_shot": true,
+			"prompt":   strings.Join(args[4:], " "),
+			"enabled":  true,
+		}
 	case "schedule-run":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: demon --ctl schedule-run <id>")
@@ -184,6 +221,58 @@ func Run(args []string) int {
 		}
 		method, path = http.MethodPost, "/api/demon/schedules/run"
 		payload = map[string]any{"id": args[1]}
+	case "report":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "usage: demon --ctl report <summary>")
+			return 2
+		}
+		agent := strings.TrimSpace(os.Getenv("DEMON_AGENT_ROLE"))
+		if agent == "" {
+			agent = "boss"
+		}
+		method, path = http.MethodPost, "/api/demon/reports"
+		payload = map[string]any{
+			"task_id": strings.TrimSpace(os.Getenv("DEMON_TASK_ID")),
+			"agent":   agent,
+			"role":    agent,
+			"status":  "info",
+			"summary": strings.Join(args[1:], " "),
+		}
+	case "reports":
+		method, path = http.MethodGet, "/api/demon/reports"
+	case "connect":
+		method, path = http.MethodGet, "/api/demon/connectors"
+	case "connect-add":
+		if len(args) < 4 {
+			fmt.Fprintln(os.Stderr, "usage: demon --ctl connect-add <name> <kind> <url> [secret_env]")
+			return 2
+		}
+		secEnv := ""
+		if len(args) > 4 {
+			secEnv = args[4]
+		}
+		method, path = http.MethodPost, "/api/demon/connectors/upsert"
+		payload = map[string]any{
+			"name":       args[1],
+			"kind":       args[2],
+			"endpoint":   args[3],
+			"secret_env": secEnv,
+			"enabled":    true,
+		}
+	case "connect-run":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "usage: demon --ctl connect-run <id> [json]")
+			return 2
+		}
+		var raw json.RawMessage = json.RawMessage("{}")
+		if len(args) > 2 {
+			cand := strings.Join(args[2:], " ")
+			if json.Valid([]byte(cand)) {
+				raw = json.RawMessage(cand)
+			}
+		}
+		method, path = http.MethodPost, "/api/demon/connectors/dispatch"
+		payload = map[string]any{"id": args[1], "payload": raw}
 	case "repos":
 		method, path = http.MethodGet, "/api/demon/repos"
 	case "repo-sync":

@@ -32,4 +32,25 @@ func TestCtlBossAndDelegate(t *testing.T) {
 	if seenPath != "/api/demon/tasks" {
 		t.Fatalf("expected /api/demon/tasks, got %q", seenPath)
 	}
+
+	if code := Run([]string{"schedule-at", "Morning", "opencode", "09:00", "sync", "videos"}); code != 0 {
+		t.Fatalf("expected schedule-at exit 0, got %d", code)
+	}
+	if seenPath != "/api/demon/schedules/upsert" {
+		t.Fatalf("expected /api/demon/schedules/upsert, got %q", seenPath)
+	}
+
+	if code := Run([]string{"report", "all", "subagents", "active"}); code != 0 {
+		t.Fatalf("expected report exit 0, got %d", code)
+	}
+	if seenPath != "/api/demon/reports" {
+		t.Fatalf("expected /api/demon/reports, got %q", seenPath)
+	}
+
+	if code := Run([]string{"connect-add", "YT", "youtube", "https://example.com/hook"}); code != 0 {
+		t.Fatalf("expected connect-add exit 0, got %d", code)
+	}
+	if seenPath != "/api/demon/connectors/upsert" {
+		t.Fatalf("expected /api/demon/connectors/upsert, got %q", seenPath)
+	}
 }

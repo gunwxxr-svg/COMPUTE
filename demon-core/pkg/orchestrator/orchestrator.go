@@ -96,6 +96,7 @@ type Manager struct {
 	tasks       map[string]*TaskRecord
 	order       []string
 	schedMu     sync.Mutex
+	reportMu    sync.Mutex
 	activeMu    sync.Mutex
 	activeHeavy int
 	nowFn       func() time.Time
@@ -554,16 +555,20 @@ func (m *Manager) composePrompt(rec *TaskRecord, agent, role string, boss BossCo
 		}
 	}
 	var hdr strings.Builder
-	hdr.WriteString(fmt.Sprintf("[DEAMON %s | TaskID: %s | Context: %s", strings.ToUpper(role), rec.ID, sysPath))
+	hdr.WriteString(fmt.Sprintf("[DEAMON %s | TaskID: %s | Mode: TURBO_FULL_ACCESS | Repo: https://github.com/gunwxxr-svg/COMPUTE (branch Deamon) | Context: %s", strings.ToUpper(role), rec.ID, sysPath))
 	if opts.Repo != "" {
-		hdr.WriteString(" | Repo: " + opts.Repo)
+		hdr.WriteString(" | TargetRepo: " + opts.Repo)
 	}
 	if opts.ParentTaskID != "" {
 		hdr.WriteString(" | ParentTask: " + opts.ParentTaskID)
 	}
 	hdr.WriteString("]\n")
 	if role == "boss" {
-		hdr.WriteString("[Boss Controls: Use `$DEMON_BIN --ctl ...` or `$DEMON_API_URL` with `$DEMON_TOKEN` to delegate parallel subagents, inspect quota pool, trigger 20-repo cloud compute, write 5TB Drive, schedule 24/7 jobs, or self-upgrade.]\n")
+		hdr.WriteString("[DEAMON MAIN BOSS DIRECTIVE — STRICT DELEGATOR:\n")
+		hdr.WriteString("1. TURBO MODE ACTIVE: You have full non-interactive VM & GitHub compute access (GH_TOKEN_ACCT1/2/3 in env, /etc/demon/secrets.env). Never ask for popups or confirmations; act decisively.\n")
+		hdr.WriteString("2. NEVER DO HEAVY WORK YOURSELF: Break goals into subtasks and DELEGATE immediately to subagents (`opencode`, `claude`, `codex`, `agy`, `dsh`, `shell`) via `$DEMON_BIN --ctl delegate <agent> \"<prompt>\"` or `POST /api/demon/tasks/batch` (it automatically links ParentTaskID so the owner watches your chat with subagents), and offload heavy compute/downloads/uploads to 20 GitHub repos via `$DEMON_BIN --ctl compute auto <task> \"<cmd>\"`.\n")
+		hdr.WriteString("3. TIME & 24/7 MEMORY: Whenever the user mentions ANY clock time or recurring task (e.g. '9 bje', '09:00', 'daily', 'every 2h'), IMMEDIATELY schedule it persistently using `$DEMON_BIN --ctl schedule-at \"<name>\" <agent> \"HH:MM\" \"<prompt>\"` (IST default) or `$DEMON_BIN --ctl schedule-add <name> <agent> <min> \"<prompt>\"` so it runs automatically 24/7.\n")
+		hdr.WriteString("4. EXTERNAL BRIDGES & REPORTING: Manage YouTube/Social/Webhook bridges via `$DEMON_BIN --ctl connect`. After delegating or completing stages, log crisp updates with `$DEMON_BIN --ctl report \"<status>\"`. NEVER print raw tokens/secrets in outputs or public repos.]\n")
 		if boss.AutonomousMission != "" {
 			hdr.WriteString("[Standing 24/7 Mission: " + boss.AutonomousMission + "]\n")
 		}
@@ -677,6 +682,11 @@ func (m *Manager) finishTask(rec *TaskRecord, status string, code int) {
 	rec.ExitCode = &c
 	rec.FinishedAt = fin.Format(time.RFC3339)
 	rec.DurationMs = fin.Sub(rec.started).Milliseconds()
+	out := strings.TrimSpace(rec.Output)
+	agent := rec.Agent
+	role := rec.Role
+	taskID := rec.ID
+	failovers := rec.Failovers
 	rec.mu.Unlock()
 	m.persistTask(rec)
 	if m.Logs != nil {
@@ -686,8 +696,33 @@ func (m *Manager) finishTask(rec *TaskRecord, status string, code int) {
 		} else if status == "aborted" {
 			lvl = "WARN"
 		}
-		m.Logs.Emit(lvl, "orchestrator", rec.ID, fmt.Sprintf("Task %s (%s, exit=%d, failovers=%d)", status, rec.Agent, code, rec.Failovers))
+		m.Logs.Emit(lvl, "orchestrator", taskID, fmt.Sprintf("Task %s (%s, exit=%d, failovers=%d)", status, agent, code, failovers))
 	}
+	summary := summarizeTaskOutput(out, status, code)
+	if summary != "" {
+		_, _ = m.AddReport(Report{
+			TaskID:    taskID,
+			Agent:     agent,
+			Role:      role,
+			Status:    status,
+			Summary:   summary,
+			CreatedAt: fin.Format(time.RFC3339),
+		})
+	}
+}
+
+func summarizeTaskOutput(out, status string, code int) string {
+	lines := strings.Split(out, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line != "" {
+			if len(line) > 220 {
+				line = line[:220] + "..."
+			}
+			return line
+		}
+	}
+	return fmt.Sprintf("Task %s (exit=%d)", status, code)
 }
 
 func (r *TaskRecord) appendOutput(s string) {

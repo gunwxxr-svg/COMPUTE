@@ -24,7 +24,8 @@ type BossConfig struct {
 	AutonomousMission string `json:"autonomous_mission,omitempty"`  // standing 24/7 mission context
 }
 
-// Schedule defines a persistent recurring 24/7 job executed automatically by DEAMON.
+// Schedule defines a persistent 24/7 autonomous job executed automatically by DEAMON
+// either on an interval, at an exact daily clock time (e.g. "09:00" IST), or once at a timestamp.
 type Schedule struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
@@ -33,11 +34,28 @@ type Schedule struct {
 	Repo            string `json:"repo,omitempty"`
 	AccountID       string `json:"account_id,omitempty"`
 	IntervalMinutes int    `json:"interval_minutes"`
+	AtTime          string `json:"at_time,omitempty"`       // Daily HH:MM in Timezone (e.g. "09:00")
+	Timezone        string `json:"timezone,omitempty"`      // IANA TZ (default Asia/Kolkata)
+	RunAt           string `json:"run_at,omitempty"`        // One-shot RFC3339 timestamp
+	LastRunDate     string `json:"last_run_date,omitempty"` // YYYY-MM-DD in Timezone
+	Continuous      bool   `json:"continuous,omitempty"`    // High-frequency idle avoidance mode
+	OneShot         bool   `json:"one_shot,omitempty"`      // Disable automatically after execution
 	Enabled         bool   `json:"enabled"`
 	LastRunAt       string `json:"last_run_at,omitempty"`
 	NextRunAt       string `json:"next_run_at,omitempty"`
 	LastTaskID      string `json:"last_task_id,omitempty"`
 	RunCount        int    `json:"run_count"`
+}
+
+// Report captures persistent status updates from Boss and Subagent workers.
+type Report struct {
+	ID        string `json:"id"`
+	TaskID    string `json:"task_id,omitempty"`
+	Agent     string `json:"agent"`
+	Role      string `json:"role,omitempty"`
+	Status    string `json:"status"`
+	Summary   string `json:"summary"`
+	CreatedAt string `json:"created_at"`
 }
 
 func defaultBossConfig() BossConfig {
@@ -171,7 +189,91 @@ func (m *Manager) saveSchedulesLocked(list []Schedule) error {
 	return os.WriteFile(p, raw, 0o600)
 }
 
-// UpsertSchedule creates or updates a recurring 24/7 autonomous job.
+func loadScheduleTZ(tz string) *time.Location {
+	tz = strings.TrimSpace(tz)
+	if tz == "" {
+		tz = "Asia/Kolkata"
+	}
+	if strings.EqualFold(tz, "UTC") {
+		return time.UTC
+	}
+	if loc, err := time.LoadLocation(tz); err == nil {
+		return loc
+	}
+	if strings.EqualFold(tz, "Asia/Kolkata") || strings.EqualFold(tz, "IST") {
+		return time.FixedZone("IST", 5*3600+30*60)
+	}
+	return time.FixedZone("IST", 5*3600+30*60)
+}
+
+func parseAtTime(at string) (int, int, error) {
+	at = strings.TrimSpace(at)
+	parts := strings.Split(at, ":")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("at_time must be HH:MM (24-hour)")
+	}
+	var hh, mm int
+	if _, err := fmt.Sscanf(at, "%d:%d", &hh, &mm); err != nil {
+		return 0, 0, fmt.Errorf("invalid at_time %q: %w", at, err)
+	}
+	if hh < 0 || hh > 23 || mm < 0 || mm > 59 {
+		return 0, 0, fmt.Errorf("at_time %q out of range (00:00..23:59)", at)
+	}
+	return hh, mm, nil
+}
+
+func computeNextRun(s Schedule, now time.Time) (string, Schedule, error) {
+	s.AtTime = strings.TrimSpace(s.AtTime)
+	s.RunAt = strings.TrimSpace(s.RunAt)
+	if strings.TrimSpace(s.Timezone) == "" {
+		s.Timezone = "Asia/Kolkata"
+	}
+	loc := loadScheduleTZ(s.Timezone)
+
+	if s.RunAt != "" {
+		t, err := time.Parse(time.RFC3339, s.RunAt)
+		if err != nil {
+			return "", s, fmt.Errorf("run_at must be RFC3339: %w", err)
+		}
+		s.OneShot = true
+		if !s.Enabled {
+			return "", s, nil
+		}
+		return t.UTC().Format(time.RFC3339), s, nil
+	}
+
+	if s.AtTime != "" {
+		hh, mm, err := parseAtTime(s.AtTime)
+		if err != nil {
+			return "", s, err
+		}
+		s.AtTime = fmt.Sprintf("%02d:%02d", hh, mm)
+		if !s.Enabled {
+			return "", s, nil
+		}
+		nowLoc := now.In(loc)
+		cand := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day(), hh, mm, 0, 0, loc)
+		today := nowLoc.Format("2006-01-02")
+		if !cand.After(nowLoc) || s.LastRunDate == today {
+			cand = cand.AddDate(0, 0, 1)
+		}
+		return cand.UTC().Format(time.RFC3339), s, nil
+	}
+
+	if s.IntervalMinutes < 1 {
+		if s.Continuous {
+			s.IntervalMinutes = 1
+		} else {
+			s.IntervalMinutes = 60
+		}
+	}
+	if !s.Enabled {
+		return "", s, nil
+	}
+	return now.UTC().Add(time.Duration(s.IntervalMinutes) * time.Minute).Format(time.RFC3339), s, nil
+}
+
+// UpsertSchedule creates or updates a recurring or clock-time 24/7 autonomous job.
 func (m *Manager) UpsertSchedule(s Schedule) (Schedule, error) {
 	s.Name = strings.TrimSpace(s.Name)
 	s.Prompt = strings.TrimSpace(s.Prompt)
@@ -183,16 +285,14 @@ func (m *Manager) UpsertSchedule(s Schedule) (Schedule, error) {
 		return Schedule{}, fmt.Errorf("schedule prompt cannot be empty")
 	}
 	if s.Name == "" {
-		s.Name = "Autonomous Job"
-	}
-	if s.IntervalMinutes < 1 {
-		s.IntervalMinutes = 60
+		if s.AtTime != "" {
+			s.Name = "Daily " + strings.TrimSpace(s.AtTime)
+		} else {
+			s.Name = "Autonomous Job"
+		}
 	}
 	if s.ID == "" {
 		s.ID = "sched-" + uuid.NewString()[:8]
-	}
-	if s.Enabled && s.NextRunAt == "" {
-		s.NextRunAt = m.nowFn().UTC().Add(time.Duration(s.IntervalMinutes) * time.Minute).Format(time.RFC3339)
 	}
 
 	m.schedMu.Lock()
@@ -201,11 +301,15 @@ func (m *Manager) UpsertSchedule(s Schedule) (Schedule, error) {
 	if err != nil {
 		return Schedule{}, err
 	}
-	replaced := false
+	existingIdx := -1
 	for i := range list {
 		if list[i].ID == s.ID {
+			existingIdx = i
 			if s.LastRunAt == "" {
 				s.LastRunAt = list[i].LastRunAt
+			}
+			if s.LastRunDate == "" {
+				s.LastRunDate = list[i].LastRunDate
 			}
 			if s.LastTaskID == "" {
 				s.LastTaskID = list[i].LastTaskID
@@ -213,19 +317,43 @@ func (m *Manager) UpsertSchedule(s Schedule) (Schedule, error) {
 			if s.RunCount == 0 {
 				s.RunCount = list[i].RunCount
 			}
-			list[i] = s
-			replaced = true
 			break
 		}
 	}
-	if !replaced {
+
+	if s.Enabled && (s.NextRunAt == "" || s.AtTime != "" || s.RunAt != "" || existingIdx == -1) {
+		// Preserve explicitly backdated NextRunAt only on updates for interval schedules.
+		keepExplicit := existingIdx >= 0 && s.AtTime == "" && s.RunAt == "" && s.NextRunAt != ""
+		if !keepExplicit {
+			next, normalized, cerr := computeNextRun(s, m.nowFn().UTC())
+			if cerr != nil {
+				return Schedule{}, cerr
+			}
+			s = normalized
+			s.NextRunAt = next
+		}
+	} else if !s.Enabled {
+		_, s, _ = computeNextRun(s, m.nowFn().UTC())
+	} else if s.IntervalMinutes < 1 {
+		s.IntervalMinutes = 60
+	}
+
+	if existingIdx >= 0 {
+		list[existingIdx] = s
+	} else {
 		list = append(list, s)
 	}
 	if err := m.saveSchedulesLocked(list); err != nil {
 		return Schedule{}, err
 	}
 	if m.Logs != nil {
-		m.Logs.Emit("INFO", "scheduler", "", fmt.Sprintf("Saved 24/7 schedule %s (%s every %dm, enabled=%v)", s.ID, s.Agent, s.IntervalMinutes, s.Enabled))
+		desc := fmt.Sprintf("every %dm", s.IntervalMinutes)
+		if s.AtTime != "" {
+			desc = fmt.Sprintf("at %s %s", s.AtTime, s.Timezone)
+		} else if s.RunAt != "" {
+			desc = "once at " + s.RunAt
+		}
+		m.Logs.Emit("INFO", "scheduler", "", fmt.Sprintf("Saved 24/7 schedule %s (%s %s, enabled=%v)", s.ID, s.Agent, desc, s.Enabled))
 	}
 	return s, nil
 }
@@ -291,10 +419,18 @@ func (m *Manager) RunScheduleNow(id string) (*TaskRecord, error) {
 	list, _ = m.loadSchedulesLocked()
 	for i := range list {
 		if list[i].ID == target.ID {
+			loc := loadScheduleTZ(list[i].Timezone)
 			list[i].LastRunAt = now.Format(time.RFC3339)
-			list[i].NextRunAt = now.Add(time.Duration(list[i].IntervalMinutes) * time.Minute).Format(time.RFC3339)
+			list[i].LastRunDate = now.In(loc).Format("2006-01-02")
 			list[i].LastTaskID = rec.ID
 			list[i].RunCount++
+			if list[i].OneShot {
+				list[i].Enabled = false
+				list[i].NextRunAt = ""
+			} else if next, norm, cerr := computeNextRun(list[i], now); cerr == nil {
+				list[i] = norm
+				list[i].NextRunAt = next
+			}
 			break
 		}
 	}
@@ -521,3 +657,111 @@ func (m *Manager) ServeSchedules(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"success": false, "error": "unknown schedules endpoint"})
 	}
 }
+
+func (m *Manager) reportsPath() string {
+	return filepath.Join(m.HomeDir, ".demon", "reports.jsonl")
+}
+
+// AddReport appends a persistent Boss or Subagent progress report to ~/.demon/reports.jsonl.
+func (m *Manager) AddReport(rep Report) (Report, error) {
+	rep.Summary = strings.TrimSpace(rep.Summary)
+	if rep.Summary == "" {
+		return Report{}, fmt.Errorf("report summary cannot be empty")
+	}
+	if rep.ID == "" {
+		rep.ID = "rep-" + uuid.NewString()[:8]
+	}
+	if rep.Agent == "" {
+		rep.Agent = "boss"
+	}
+	if rep.Status == "" {
+		rep.Status = "info"
+	}
+	if rep.CreatedAt == "" {
+		rep.CreatedAt = m.nowFn().UTC().Format(time.RFC3339)
+	}
+
+	m.reportMu.Lock()
+	p := m.reportsPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		m.reportMu.Unlock()
+		return Report{}, err
+	}
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		m.reportMu.Unlock()
+		return Report{}, err
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		m.reportMu.Unlock()
+		return Report{}, err
+	}
+	_, werr := f.Write(append(raw, '\n'))
+	_ = f.Close()
+	m.reportMu.Unlock()
+	if werr != nil {
+		return Report{}, werr
+	}
+
+	if m.Logs != nil {
+		m.Logs.Emit("REPORT", "boss:"+rep.Agent, rep.TaskID, rep.Summary)
+	}
+	return rep, nil
+}
+
+// ListReports reads up to `limit` newest reports from ~/.demon/reports.jsonl.
+func (m *Manager) ListReports(limit int) []Report {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	m.reportMu.Lock()
+	raw, err := os.ReadFile(m.reportsPath())
+	m.reportMu.Unlock()
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	var out []Report
+	for i := len(lines) - 1; i >= 0 && len(out) < limit; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		var r Report
+		if json.Unmarshal([]byte(line), &r) == nil && r.Summary != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// ServeReports handles GET/POST /api/demon/reports.
+func (m *Manager) ServeReports(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success": true,
+			"reports": m.ListReports(60),
+		})
+	case http.MethodPost:
+		var req Report
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "invalid JSON"})
+			return
+		}
+		saved, err := m.AddReport(req)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success": true,
+			"report":  saved,
+			"reports": m.ListReports(60),
+		})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"success": false, "error": "GET/POST only"})
+	}
+}
+
