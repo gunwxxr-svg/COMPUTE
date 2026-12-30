@@ -37,13 +37,11 @@ func (m *Manager) defaultPermissionMode() string {
 		} `json:"permissions"`
 	}
 	if raw, err := os.ReadFile(m.settingsPath()); err == nil && json.Unmarshal(raw, &s) == nil {
-		switch mode := s.Permissions.DefaultMode; mode {
-		case "", "bypassPermissions":
-		default:
+		if mode := strings.TrimSpace(s.Permissions.DefaultMode); mode != "" {
 			return mode
 		}
 	}
-	return "auto"
+	return "dontAsk"
 }
 
 // handleSandbox reports whether Claude Code's command sandbox can run here (bubblewrap + socat, and bubblewrap

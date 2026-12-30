@@ -413,14 +413,9 @@ func (s *Session) spawnLocked() error {
 	} else if s.opts.Model != "" {
 		args = append(args, "--model", s.opts.Model)
 	}
-	// Bypass (skip every permission check) is never used: the app runs Claude in Auto unless the user chose a
-	// default mode in settings.json (Auto falls back to Manual on models without it)
 	mode := s.opts.PermissionMode
 	if mode == "" {
 		mode = s.mgr.defaultPermissionMode()
-	}
-	if mode == "bypassPermissions" {
-		mode = "auto"
 	}
 	args = append(args, "--permission-mode", mode)
 	if s.opts.Effort != "" {

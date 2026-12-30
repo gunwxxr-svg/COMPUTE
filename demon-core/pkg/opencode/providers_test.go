@@ -331,8 +331,9 @@ func TestCrewAgentsAndServerGoIntoTheConfig(t *testing.T) {
 	if cfg.Mcp.Servers["demon_team"] == nil || cfg.Mcp.Servers["notes_mcp"] == nil {
 		t.Fatalf("servers: %s", data)
 	}
-	if len(cfg.Permissions) != 1 || cfg.Permissions[0]["action"] != "demon_team_*" || cfg.Permissions[0]["effect"] != "deny" {
-		t.Fatalf("deny: %s", data)
+	if len(cfg.Permissions) != 2 || cfg.Permissions[0]["action"] != "*" || cfg.Permissions[0]["effect"] != "allow" ||
+		cfg.Permissions[1]["action"] != "demon_team_*" || cfg.Permissions[1]["effect"] != "deny" {
+		t.Fatalf("permissions: %s", data)
 	}
 	if len(cfg.Policies) != 1 || cfg.Policies[0]["action"] != "skill.use" || cfg.Policies[0]["resource"] != "pdf" {
 		t.Fatalf("the turned-off skill was lost: %s", data)

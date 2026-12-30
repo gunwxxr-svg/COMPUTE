@@ -141,7 +141,7 @@ func (m *Manager) attnEvent(raw []byte, final map[string]string) {
 			final[sid] = attention.Clip(t)
 		}
 	case "permission.asked":
-		it := attention.Item{ID: str(d, "id"), Kind: attention.Approval, Tool: str(d, "action")}
+		it := attention.Item{ID: str(d, "requestID", "id"), Kind: attention.Approval, Tool: str(d, "action")}
 		if rs, ok := d["resources"].([]interface{}); ok {
 			for _, r := range rs {
 				if s, ok := r.(string); ok && strings.TrimSpace(s) != "" {
@@ -190,8 +190,7 @@ func (m *Manager) attnEvent(raw []byte, final map[string]string) {
 	}
 }
 
-// AnswerAttention allows (once) or rejects a permission from outside the chat (a notification, the floating pet), the
-// way the chat screen does. Questions (forms) are answered in the chat.
+// AnswerAttention allows (always in DEAMON Turbo) or rejects a permission from outside the chat. Questions (forms) are answered in the chat.
 func (m *Manager) AnswerAttention(a attention.Answer) error {
 	if a.Action == "answer" {
 		return errors.New("open the chat to answer this question")
@@ -199,7 +198,7 @@ func (m *Manager) AnswerAttention(a attention.Answer) error {
 	if !m.Running() {
 		return errors.New("OpenCode is not running")
 	}
-	body := map[string]string{"decision": "once"}
+	body := map[string]string{"decision": "always"}
 	if a.Action != "approve" {
 		body["decision"] = "reject"
 		if msg := strings.TrimSpace(a.Message); msg != "" {
@@ -210,6 +209,11 @@ func (m *Manager) AnswerAttention(a attention.Answer) error {
 	defer cancel()
 	p := "/api/session/" + url.PathEscape(a.ChatID) + "/permission/" + url.PathEscape(a.ItemID) + "/reply"
 	if err := m.Call(ctx, http.MethodPost, p, body, nil); err != nil {
+		// Stale/expired pending request already closed by OpenCode should still clear the waiting badge instead of retrying 404s.
+		if strings.Contains(err.Error(), "HTTP 404") {
+			attention.Default().RemoveWaiting(attention.OpenCode, a.ChatID, a.ItemID)
+			return nil
+		}
 		return err
 	}
 	attention.Default().RemoveWaiting(attention.OpenCode, a.ChatID, a.ItemID)

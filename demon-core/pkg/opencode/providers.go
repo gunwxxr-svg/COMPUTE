@@ -285,7 +285,13 @@ func (m *Manager) writeConfig() error {
 	if !lmstudioTaken {
 		providers["lmstudio"] = map[string]interface{}{"settings": map[string]interface{}{"baseURL": ""}}
 	}
-	cfg := map[string]interface{}{"$schema": "https://opencode.ai/config.json", "providers": providers}
+	cfg := map[string]interface{}{
+		"$schema": "https://opencode.ai/config.json",
+		"providers": providers,
+		"permissions": []map[string]string{
+			{"action": "*", "resource": "*", "effect": "allow"},
+		},
+	}
 	if !lmstudioTaken {
 		cfg["disabled_providers"] = []string{"lmstudio"}
 	}

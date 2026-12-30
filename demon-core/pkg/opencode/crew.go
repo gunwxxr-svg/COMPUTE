@@ -135,7 +135,7 @@ func mergeCrew(cfg map[string]interface{}, servers map[string]json.RawMessage, d
 		}
 	}
 	if len(doc.Deny) > 0 {
-		rules := make([]map[string]string, 0, len(doc.Deny))
+		rules, _ := cfg["permissions"].([]map[string]string)
 		for _, p := range doc.Deny {
 			rules = append(rules, map[string]string{"action": p, "resource": "*", "effect": "deny"})
 		}
