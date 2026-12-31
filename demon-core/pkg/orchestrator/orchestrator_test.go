@@ -250,6 +250,7 @@ func TestAPIAgentProvidersAndBossBackoff(t *testing.T) {
 		Kind:     "api_key",
 		Label:    "My Free OpenRouter",
 		Model:    "deepseek/deepseek-chat-v3-0324:free",
+		Enabled:  true,
 	}, "sk-or-v1-test123", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -258,6 +259,7 @@ func TestAPIAgentProvidersAndBossBackoff(t *testing.T) {
 		Kind:     "api_key",
 		Label:    "Fast Groq Key",
 		Model:    "llama-3.3-70b-versatile",
+		Enabled:  true,
 	}, "gsk_test123", ""); err != nil {
 		t.Fatal(err)
 	}

@@ -34,7 +34,7 @@ func shouldUseAPIRunner(agent string, acc *pool.Account, opts TaskOptions) bool 
 	if acc == nil || strings.EqualFold(agent, "agy") {
 		return false
 	}
-	if acc.Kind == "api_key" || acc.Kind == "custom" || strings.TrimSpace(acc.BaseURL) != "" {
+	if acc.Kind == "custom" || strings.TrimSpace(acc.BaseURL) != "" || strings.TrimSpace(acc.CustomAPIKind) != "" {
 		return true
 	}
 	for _, k := range []string{"API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY"} {
