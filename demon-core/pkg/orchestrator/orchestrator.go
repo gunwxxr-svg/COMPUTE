@@ -51,10 +51,13 @@ type TaskOptions struct {
 	Model         string   `json:"model,omitempty"`
 	ParentTaskID  string   `json:"parent_task_id,omitempty"`
 	NoFailover    bool     `json:"no_failover,omitempty"`
+	IsBoss        bool     `json:"is_boss,omitempty"`
 	ProfileID     string   `json:"profile_id,omitempty"`
 	MindMarkdown  string   `json:"mind_markdown,omitempty"`
 	AllowedTools  []string `json:"allowed_tools,omitempty"`
 	AllowedRepos  []string `json:"allowed_repos,omitempty"`
+	KaggleKernels []string `json:"kaggle_kernels,omitempty"`
+	CustomTools   []string `json:"custom_tools,omitempty"`
 	CustomBaseURL string   `json:"custom_base_url,omitempty"`
 	CustomAPIKind string   `json:"custom_api_kind,omitempty"`
 }
@@ -100,16 +103,20 @@ type Manager struct {
 	CustomBins   map[string]string
 	Disabled     map[string]bool
 
-	mu          sync.Mutex
-	profileMu   sync.Mutex
-	bossCfg     BossConfig
-	tasks       map[string]*TaskRecord
-	order       []string
-	schedMu     sync.Mutex
-	reportMu    sync.Mutex
-	activeMu    sync.Mutex
-	activeHeavy int
-	nowFn       func() time.Time
+	mu                  sync.Mutex
+	profileMu           sync.Mutex
+	bossCfg             BossConfig
+	tasks               map[string]*TaskRecord
+	order               []string
+	schedMu             sync.Mutex
+	reportMu            sync.Mutex
+	activeMu            sync.Mutex
+	activeHeavy         int
+	bossLoopMu          sync.Mutex
+	lastBossCheckAt     time.Time
+	lastBossWakeAt      time.Time
+	lastSubagentEventAt time.Time
+	nowFn               func() time.Time
 }
 
 // NewManager creates an orchestrator manager and restores saved task history.
@@ -393,6 +400,9 @@ func (m *Manager) StartTaskWithOpts(opts TaskOptions) (*TaskRecord, error) {
 	case "small", "worker", "subagent":
 		role = "subagent"
 		resolvedAgent = m.pickWorkerAgent(boss)
+	}
+	if opts.IsBoss || strings.EqualFold(strings.TrimSpace(opts.ProfileID), "deamon-boss") {
+		role = "boss"
 	}
 
 	prompt := strings.TrimSpace(opts.Prompt)
@@ -682,6 +692,12 @@ func (m *Manager) composePrompt(rec *TaskRecord, agent, role string, boss BossCo
 	if len(opts.AllowedTools) > 0 {
 		hdr.WriteString(" | AllowedTools: " + strings.Join(opts.AllowedTools, ","))
 	}
+	if len(opts.KaggleKernels) > 0 {
+		hdr.WriteString(" | KaggleNotebooks: " + strings.Join(opts.KaggleKernels, ","))
+	}
+	if len(opts.CustomTools) > 0 {
+		hdr.WriteString(" | CustomTools: " + strings.Join(opts.CustomTools, ","))
+	}
 	if opts.ParentTaskID != "" {
 		hdr.WriteString(" | ParentTask: " + opts.ParentTaskID)
 	}
@@ -695,7 +711,7 @@ func (m *Manager) composePrompt(rec *TaskRecord, agent, role string, boss BossCo
 		resolvedWorker := m.pickWorkerAgent(boss)
 		hdr.WriteString("[DEAMON TOP SUPER-BOSS DIRECTIVE — STRICT HIERARCHY & AUTONOMOUS DELEGATOR:\n")
 		hdr.WriteString("1. TURBO MODE ACTIVE: Full non-interactive VM, Kaggle, rclone & GitHub compute access (no confirmation popups).\n")
-		hdr.WriteString(fmt.Sprintf("2. HIERARCHY — TOP BOSS (`%s`) | DEFAULT WORKER (`%s`): Create & run specialized subagents with `$DEMON_BIN --ctl agent-create <name> <provider> <model> \"<mind_md>\"` or `$DEMON_BIN --ctl delegate <agent> \"<prompt>\"`, form teams with `$DEMON_BIN --ctl team-create <name> \"<purpose>\"`, or dispatch GitHub compute via `$DEMON_BIN --ctl compute auto <task> \"<cmd>\"`.\n", agent, resolvedWorker))
+		hdr.WriteString(fmt.Sprintf("2. HIERARCHY — TOP BOSS (`%s`) | DEFAULT WORKER (`%s`): Create & run specialized subagents with `$DEMON_BIN --ctl agent-create <name> <provider> <model> \"<mind_md>\"` or `$DEMON_BIN --ctl agent-run <profile-id> \"<prompt>\"` or `$DEMON_BIN --ctl delegate <agent> \"<prompt>\"`, form teams with `$DEMON_BIN --ctl team-create <name> \"<purpose>\"`, or dispatch GitHub compute via `$DEMON_BIN --ctl compute auto <task> \"<cmd>\"`.\n", agent, resolvedWorker))
 		hdr.WriteString("3. TIME & 24/7 MEMORY: Whenever a clock time or cadence appears, persist it via `$DEMON_BIN --ctl schedule-at \"<name>\" <agent> \"HH:MM\" \"<prompt>\"` or `$DEMON_BIN --ctl schedule-add <name> <agent> <min> \"<prompt>\"`.\n")
 		hdr.WriteString("4. REPORTING & SECURITY: Report crisp milestones via `$DEMON_BIN --ctl report \"<status>\"`. NEVER print raw tokens or API keys.]\n")
 		if boss.AutonomousMission != "" {
@@ -739,8 +755,14 @@ func (m *Manager) buildControlEnv(rec *TaskRecord, role string, acc *pool.Accoun
 	if len(opts.AllowedRepos) > 0 {
 		extra = append(extra, "DEMON_ALLOWED_REPOS="+strings.Join(opts.AllowedRepos, ","))
 	}
+	if len(opts.KaggleKernels) > 0 {
+		extra = append(extra, "DEMON_KAGGLE_KERNELS="+strings.Join(opts.KaggleKernels, ","))
+	}
+	if len(opts.CustomTools) > 0 {
+		extra = append(extra, "DEMON_CUSTOM_TOOLS="+strings.Join(opts.CustomTools, ","))
+	}
 	// Provide Kaggle credentials to agents permitted to run Kaggle Notebooks or VM Shell
-	allowKaggle := len(opts.AllowedTools) == 0 || role == "boss"
+	allowKaggle := len(opts.AllowedTools) == 0 || role == "boss" || len(opts.KaggleKernels) > 0
 	for _, t := range opts.AllowedTools {
 		if strings.EqualFold(strings.TrimSpace(t), "kaggle") {
 			allowKaggle = true
@@ -877,12 +899,19 @@ func (m *Manager) finishTask(rec *TaskRecord, status string, code int) {
 			CreatedAt: fin.Format(time.RFC3339),
 		})
 	}
+	if role != "boss" && !strings.EqualFold(profileID, "deamon-boss") {
+		m.bossLoopMu.Lock()
+		m.lastSubagentEventAt = fin
+		m.bossLoopMu.Unlock()
+	}
 	if profileID != "" {
+		thought, cleanOut := extractThoughtAndContent(out)
 		m.AppendThreadMessage(profileID, ThreadMessage{
 			From:    "agent",
 			Model:   model,
 			TaskID:  taskID,
-			Content: out,
+			Content: cleanOut,
+			Thought: thought,
 			Status:  status,
 		})
 		m.profileMu.Lock()
@@ -902,6 +931,29 @@ func (m *Manager) finishTask(rec *TaskRecord, status string, code int) {
 		_ = m.saveProfilesLocked(list)
 		m.profileMu.Unlock()
 	}
+}
+
+func extractThoughtAndContent(raw string) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", ""
+	}
+	for _, pair := range [][2]string{{"<thought>", "</thought>"}, {"<thinking>", "</thinking>"}} {
+		if s := strings.Index(trimmed, pair[0]); s >= 0 {
+			if e := strings.Index(trimmed[s+len(pair[0]):], pair[1]); e >= 0 {
+				th := strings.TrimSpace(trimmed[s+len(pair[0]) : s+len(pair[0])+e])
+				rest := strings.TrimSpace(trimmed[:s] + "\n" + trimmed[s+len(pair[0])+e+len(pair[1]):])
+				return th, rest
+			}
+		}
+	}
+	if strings.HasPrefix(trimmed, "[Thought]") {
+		rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "[Thought]"))
+		if idx := strings.Index(rest, "\n\n"); idx > 0 {
+			return strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+2:])
+		}
+	}
+	return "", trimmed
 }
 
 func summarizeTaskOutput(out, status string, code int) string {

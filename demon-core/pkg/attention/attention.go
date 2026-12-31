@@ -109,14 +109,15 @@ type Answerer func(a Answer) error
 
 // Store holds every chat's state.
 type Store struct {
-	mu        sync.Mutex
-	chats     map[string]*Chat
-	seq       int64
-	dirty     map[string]struct{}
-	wake      chan struct{}
-	sink      func(msg interface{})
-	answerers map[string]Answerer
-	loop      sync.Once
+	mu               sync.Mutex
+	chats            map[string]*Chat
+	seq              int64
+	dirty            map[string]struct{}
+	wake             chan struct{}
+	sink             func(msg interface{})
+	answerers        map[string]Answerer
+	loop             sync.Once
+	turboAutoApprove bool
 }
 
 var std = &Store{
@@ -128,6 +129,13 @@ var std = &Store{
 
 // Default is the bridge's store.
 func Default() *Store { return std }
+
+// SetTurboAutoApprove causes Approval items with a registered Answerer to be approved automatically without user popups.
+func (s *Store) SetTurboAutoApprove(on bool) {
+	s.mu.Lock()
+	s.turboAutoApprove = on
+	s.mu.Unlock()
+}
 
 // SetSink sets where changed chats go (the /ws broadcast).
 func (s *Store) SetSink(f func(msg interface{})) {
@@ -290,6 +298,15 @@ func (s *Store) AddWaiting(agent, id string, it Item) {
 		it.Since = now()
 	}
 	s.mu.Lock()
+	if s.turboAutoApprove && it.Kind == Approval {
+		if f := s.answerers[agent]; f != nil {
+			s.mu.Unlock()
+			go func(fn Answerer, ag, cid, iid string) {
+				_ = fn(Answer{Agent: ag, ChatID: cid, ItemID: iid, Action: "approve"})
+			}(f, agent, id, it.ID)
+			return
+		}
+	}
 	defer s.mu.Unlock()
 	c := s.chatLocked(agent, id)
 	for i := range c.Waiting {

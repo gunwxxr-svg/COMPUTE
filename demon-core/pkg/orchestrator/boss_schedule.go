@@ -15,17 +15,19 @@ import (
 
 // BossConfig controls which AI agent acts as DEAMON's Main Boss, Small Worker Subagent, ordered failover chain, and concurrency.
 type BossConfig struct {
-	BossAgent         string   `json:"boss_agent"`                    // auto | opencode | gemini | agy | codex | dsh | claude | custom | shell
-	BossModel         string   `json:"boss_model,omitempty"`          // optional model override for Boss
-	WorkerAgent       string   `json:"worker_agent,omitempty"`        // auto | opencode | gemini | codex | agy | dsh | custom | shell
-	WorkerModel       string   `json:"worker_model,omitempty"`        // optional model override for small workers
-	FailoverChain     []string `json:"failover_chain,omitempty"`      // ordered Current -> NXT -> NXT promotion queue
-	CheckIntervalSec  int      `json:"check_interval_sec,omitempty"`  // proactive agent loop interval in seconds (default 15)
-	AutoFailover      bool     `json:"auto_failover"`                 // switch account & retry on 429/quota
-	CooldownMinutes   int      `json:"cooldown_minutes"`              // minutes before retrying exhausted account
-	MaxFailovers      int      `json:"max_failovers"`                 // max account switches per task
-	MaxParallel       int      `json:"max_parallel"`                  // max concurrent heavy subagent processes
-	AutonomousMission string   `json:"autonomous_mission,omitempty"`  // standing 24/7 mission context
+	BossAgent               string   `json:"boss_agent"`                             // auto | opencode | gemini | agy | codex | dsh | claude | custom | shell
+	BossModel               string   `json:"boss_model,omitempty"`                   // optional model override for Boss
+	WorkerAgent             string   `json:"worker_agent,omitempty"`                 // auto | opencode | gemini | codex | agy | dsh | custom | shell
+	WorkerModel             string   `json:"worker_model,omitempty"`                 // optional model override for small workers
+	FailoverChain           []string `json:"failover_chain,omitempty"`               // ordered Current -> NXT -> NXT promotion queue
+	CheckIntervalSec        int      `json:"check_interval_sec,omitempty"`           // proactive agent loop interval in seconds (default 15)
+	BossLoopEnabled         bool     `json:"boss_loop_enabled"`                      // 15s autonomous Boss check loop
+	AutoPromoteThresholdPct float64  `json:"auto_promote_threshold_pct,omitempty"`   // promote NXT Boss when quota <= threshold (default 10%)
+	AutoFailover            bool     `json:"auto_failover"`                          // switch account & retry on 429/quota
+	CooldownMinutes         int      `json:"cooldown_minutes"`                       // minutes before retrying exhausted account
+	MaxFailovers            int      `json:"max_failovers"`                          // max account switches per task
+	MaxParallel             int      `json:"max_parallel"`                           // max concurrent heavy subagent processes
+	AutonomousMission       string   `json:"autonomous_mission,omitempty"`           // standing 24/7 mission context
 }
 
 // Schedule defines a persistent 24/7 autonomous job executed automatically by DEAMON
@@ -89,14 +91,16 @@ func cleanFailoverChain(chain []string) []string {
 
 func defaultBossConfig() BossConfig {
 	return BossConfig{
-		BossAgent:        "auto",
-		WorkerAgent:      "auto",
-		FailoverChain:    defaultFailoverChain(),
-		CheckIntervalSec: 15,
-		AutoFailover:     true,
-		CooldownMinutes:  15,
-		MaxFailovers:     6,
-		MaxParallel:      3,
+		BossAgent:               "auto",
+		WorkerAgent:             "auto",
+		FailoverChain:           defaultFailoverChain(),
+		CheckIntervalSec:        15,
+		BossLoopEnabled:         true,
+		AutoPromoteThresholdPct: 10,
+		AutoFailover:            true,
+		CooldownMinutes:         15,
+		MaxFailovers:            6,
+		MaxParallel:             3,
 	}
 }
 
@@ -122,6 +126,12 @@ func (m *Manager) loadBossLocked() BossConfig {
 		return cfg
 	}
 	_ = json.Unmarshal(raw, &cfg)
+	var rawMap map[string]any
+	if json.Unmarshal(raw, &rawMap) == nil {
+		if _, hasLoop := rawMap["boss_loop_enabled"]; !hasLoop {
+			cfg.BossLoopEnabled = true
+		}
+	}
 	if cfg.BossAgent == "" {
 		cfg.BossAgent = "auto"
 	}
@@ -131,6 +141,9 @@ func (m *Manager) loadBossLocked() BossConfig {
 	cfg.FailoverChain = cleanFailoverChain(cfg.FailoverChain)
 	if cfg.CheckIntervalSec <= 0 {
 		cfg.CheckIntervalSec = 15
+	}
+	if cfg.AutoPromoteThresholdPct <= 0 {
+		cfg.AutoPromoteThresholdPct = 10
 	}
 	if cfg.CooldownMinutes <= 0 {
 		cfg.CooldownMinutes = 15
@@ -167,6 +180,9 @@ func (m *Manager) SetBossConfig(in BossConfig) (BossConfig, error) {
 	in.FailoverChain = cleanFailoverChain(in.FailoverChain)
 	if in.CheckIntervalSec <= 0 {
 		in.CheckIntervalSec = 15
+	}
+	if in.AutoPromoteThresholdPct <= 0 {
+		in.AutoPromoteThresholdPct = 10
 	}
 	if in.CooldownMinutes <= 0 {
 		in.CooldownMinutes = 15
@@ -592,7 +608,7 @@ func (m *Manager) CheckSchedulesOnce() int {
 	return launched
 }
 
-// StartScheduler starts the 24/7 background ticker checking due schedules every 15 seconds.
+// StartScheduler starts the 24/7 background ticker checking due schedules and the 15s Top Boss loop.
 func (m *Manager) StartScheduler() func() {
 	stop := make(chan struct{})
 	go func() {
@@ -604,6 +620,7 @@ func (m *Manager) StartScheduler() func() {
 				return
 			case <-ticker.C:
 				m.CheckSchedulesOnce()
+				m.CheckBossLoopOnce()
 			}
 		}
 	}()
@@ -613,6 +630,124 @@ func (m *Manager) StartScheduler() func() {
 		default:
 			close(stop)
 		}
+	}
+}
+
+func (m *Manager) hasActiveBossTask() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, rec := range m.tasks {
+		rec.mu.Lock()
+		active := (rec.Status == "running" || rec.Status == "queued") && (rec.Role == "boss" || strings.EqualFold(rec.ProfileID, "deamon-boss"))
+		rec.mu.Unlock()
+		if active {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckBossLoopOnce runs on the Top Boss interval (default 15s) to:
+// 1. Proactively promote the next healthy provider in FailoverChain before active Boss quota runs out.
+// 2. Wake DEAMON Top Boss when subagents report new results/errors or a standing 24/7 AutonomousMission is active.
+func (m *Manager) CheckBossLoopOnce() bool {
+	boss := m.GetBossConfig()
+	interval := boss.CheckIntervalSec
+	if interval < 10 {
+		interval = 15
+	}
+	now := m.nowFn().UTC()
+
+	m.bossLoopMu.Lock()
+	if !m.lastBossCheckAt.IsZero() && now.Sub(m.lastBossCheckAt) < time.Duration(interval)*time.Second {
+		m.bossLoopMu.Unlock()
+		return false
+	}
+	m.lastBossCheckAt = now
+	subagentChanged := m.lastSubagentEventAt.After(m.lastBossWakeAt)
+	m.bossLoopMu.Unlock()
+
+	if boss.AutoFailover {
+		m.checkProactiveBossFailover(boss)
+		boss = m.GetBossConfig()
+	}
+
+	if !boss.BossLoopEnabled || m.hasActiveBossTask() {
+		return false
+	}
+	mission := strings.TrimSpace(boss.AutonomousMission)
+	if mission == "" && !subagentChanged {
+		return false
+	}
+
+	m.bossLoopMu.Lock()
+	if mission != "" && !subagentChanged && !m.lastBossWakeAt.IsZero() && now.Sub(m.lastBossWakeAt) < time.Duration(interval)*time.Second {
+		m.bossLoopMu.Unlock()
+		return false
+	}
+	m.lastBossWakeAt = now
+	m.bossLoopMu.Unlock()
+
+	profiles, _ := m.ListProfiles()
+	var subSummary []string
+	for _, p := range profiles {
+		if p.IsTopBoss {
+			continue
+		}
+		line := fmt.Sprintf("- %s (%s, %s/%s): status=%s", p.Name, p.ID, p.Provider, p.Model, p.Status)
+		if p.LastSummary != "" {
+			line += " | last=" + p.LastSummary
+		}
+		subSummary = append(subSummary, line)
+	}
+	var prompt strings.Builder
+	prompt.WriteString("[15s AUTONOMOUS BOSS CHECK] Inspect current server state, subagents, schedules, and quotas. ")
+	if subagentChanged {
+		prompt.WriteString("A subagent recently updated/finished — review its thread/report and assign the next step or report concisely to X. ")
+	}
+	if mission != "" {
+		prompt.WriteString("Standing 24/7 Mission: " + mission + ". ")
+	}
+	if len(subSummary) > 0 {
+		prompt.WriteString("\nActive Subagents:\n" + strings.Join(subSummary, "\n"))
+	} else {
+		prompt.WriteString("\nNo subagents deployed yet — spawn subagents via `$DEMON_BIN --ctl agent-create` if needed for pending mission work.")
+	}
+	_, err := m.RunAgentProfile("deamon-boss", prompt.String(), "system", "")
+	return err == nil
+}
+
+func (m *Manager) checkProactiveBossFailover(boss BossConfig) {
+	resolved := m.pickMainAgent(boss)
+	if m.Pool == nil || resolved == "shell" {
+		return
+	}
+	summary := m.Pool.Summary()
+	st, exists := summary[resolved]
+	if !exists || st["total"] == 0 {
+		return
+	}
+	pct := float64(st["ready"]) * 100.0 / float64(st["total"])
+	thresh := boss.AutoPromoteThresholdPct
+	if thresh <= 0 {
+		thresh = 10
+	}
+	if st["ready"] > 0 && pct > thresh {
+		return
+	}
+	next := m.nextChainAgent(resolved, map[string]bool{resolved: true}, boss.FailoverChain)
+	if next == "" {
+		return
+	}
+	boss.BossAgent = next
+	boss.BossModel = ""
+	if _, err := m.SetBossConfig(boss); err == nil {
+		msg := fmt.Sprintf("Proactive Boss failover: %s quota at %.0f%% -> promoted %s", resolved, pct, next)
+		if m.Logs != nil {
+			m.Logs.Emit("FAILOVER", "boss", "", msg)
+		}
+		_, _ = m.AddReport(Report{Agent: next, Role: "boss", Status: "failover", Summary: msg})
+		m.AppendThreadMessage("deamon-boss", ThreadMessage{From: "system", Content: msg, Status: "failover"})
 	}
 }
 
@@ -669,17 +804,19 @@ func (m *Manager) ServeBoss(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		var req struct {
-			BossAgent         string   `json:"boss_agent"`
-			BossModel         string   `json:"boss_model"`
-			WorkerAgent       string   `json:"worker_agent"`
-			WorkerModel       string   `json:"worker_model"`
-			FailoverChain     []string `json:"failover_chain"`
-			CheckIntervalSec  int      `json:"check_interval_sec"`
-			AutoFailover      *bool    `json:"auto_failover"`
-			CooldownMinutes   int      `json:"cooldown_minutes"`
-			MaxFailovers      int      `json:"max_failovers"`
-			MaxParallel       int      `json:"max_parallel"`
-			AutonomousMission string   `json:"autonomous_mission"`
+			BossAgent               string   `json:"boss_agent"`
+			BossModel               string   `json:"boss_model"`
+			WorkerAgent             string   `json:"worker_agent"`
+			WorkerModel             string   `json:"worker_model"`
+			FailoverChain           []string `json:"failover_chain"`
+			CheckIntervalSec        int      `json:"check_interval_sec"`
+			BossLoopEnabled         *bool    `json:"boss_loop_enabled"`
+			AutoPromoteThresholdPct float64  `json:"auto_promote_threshold_pct"`
+			AutoFailover            *bool    `json:"auto_failover"`
+			CooldownMinutes         int      `json:"cooldown_minutes"`
+			MaxFailovers            int      `json:"max_failovers"`
+			MaxParallel             int      `json:"max_parallel"`
+			AutonomousMission       *string  `json:"autonomous_mission"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "invalid JSON"})
@@ -704,6 +841,12 @@ func (m *Manager) ServeBoss(w http.ResponseWriter, r *http.Request) {
 		if req.CheckIntervalSec > 0 {
 			cur.CheckIntervalSec = req.CheckIntervalSec
 		}
+		if req.BossLoopEnabled != nil {
+			cur.BossLoopEnabled = *req.BossLoopEnabled
+		}
+		if req.AutoPromoteThresholdPct > 0 {
+			cur.AutoPromoteThresholdPct = req.AutoPromoteThresholdPct
+		}
 		if req.AutoFailover != nil {
 			cur.AutoFailover = *req.AutoFailover
 		}
@@ -716,13 +859,21 @@ func (m *Manager) ServeBoss(w http.ResponseWriter, r *http.Request) {
 		if req.MaxParallel > 0 {
 			cur.MaxParallel = req.MaxParallel
 		}
-		if req.AutonomousMission != "" {
-			cur.AutonomousMission = strings.TrimSpace(req.AutonomousMission)
+		if req.AutonomousMission != nil {
+			cur.AutonomousMission = strings.TrimSpace(*req.AutonomousMission)
 		}
 		updated, err := m.SetBossConfig(cur)
 		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
 			return
+		}
+		if p, ok := m.GetProfile("deamon-boss"); ok {
+			p.Provider = m.pickMainAgent(updated)
+			if updated.BossModel != "" || req.BossAgent != "" {
+				p.Model = updated.BossModel
+			}
+			p.CheckIntervalSec = updated.CheckIntervalSec
+			_, _ = m.UpsertProfile(p)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success":         true,

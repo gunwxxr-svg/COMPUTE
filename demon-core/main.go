@@ -596,6 +596,7 @@ func run(options devicelink.Options, args []string) int {
 	if dshMgr != nil {
 		attn.Handle(attention.DSH, dshMgr.AnswerAttention)
 	}
+	attn.SetTurboAutoApprove(true)
 
 	// Project checkpoints: a hidden copy of the project before each chat message (any agent), restore with preview
 	mux.Handle("/api/checkpoints/", checkpoint.NewManager(cfg.HomeDir))

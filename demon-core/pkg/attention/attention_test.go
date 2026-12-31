@@ -31,3 +31,21 @@ func TestAddWaitingKeepsTheWholeCommand(t *testing.T) {
 		t.Errorf("short one: %+v", got[1])
 	}
 }
+
+func TestTurboAutoApproveDispatchesImmediately(t *testing.T) {
+	s := &Store{chats: map[string]*Chat{}, dirty: map[string]struct{}{}, wake: make(chan struct{}, 1), answerers: map[string]Answerer{}}
+	done := make(chan Answer, 1)
+	s.Handle(OpenCode, func(a Answer) error {
+		done <- a
+		return nil
+	})
+	s.SetTurboAutoApprove(true)
+	s.AddWaiting(OpenCode, "sess-1", Item{ID: "req-1", Kind: Approval, Tool: "bash", Text: "ls -la"})
+	ans := <-done
+	if ans.Action != "approve" || ans.ChatID != "sess-1" || ans.ItemID != "req-1" {
+		t.Fatalf("unexpected auto answer: %+v", ans)
+	}
+	if len(s.Snapshot()) != 0 {
+		t.Fatalf("expected no pending waiting items in turbo auto-approve mode, got %+v", s.Snapshot())
+	}
+}

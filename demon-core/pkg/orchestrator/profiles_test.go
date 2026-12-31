@@ -123,8 +123,21 @@ func TestAgentProfilesMindsTeamsKaggleAndQuotas(t *testing.T) {
 		t.Fatalf("gem-coder task %s did not finish", rec.ID)
 	}
 	msgs := m.GetThread("gem-coder")
-	if len(msgs) != 2 || msgs[0].From != "boss" || !strings.Contains(msgs[1].Content, "GEMINI_WORKER_OK") {
+	if len(msgs) != 2 || msgs[0].From != "boss" || !strings.Contains(msgs[1].Content, "GEMINI_WORKER_OK") || !strings.Contains(msgs[1].Thought, "Checking subagent instructions") {
 		t.Fatalf("unexpected agent thread: %+v", msgs)
+	}
+
+	// Verify creating multiple agents without explicit IDs on the same model creates distinct profiles
+	pA, err := m.UpsertProfile(AgentProfile{Name: "Gemini Worker", Provider: "gemini", Model: "gemini-2.5-flash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pB, err := m.UpsertProfile(AgentProfile{Name: "Gemini Worker", Provider: "gemini", Model: "gemini-2.5-flash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pA.ID == pB.ID {
+		t.Fatalf("expected unique IDs for same-model agents, both got %q", pA.ID)
 	}
 
 	// 6. Verify Weekly schedule computation & Quotas endpoint
@@ -140,11 +153,45 @@ func TestAgentProfilesMindsTeamsKaggleAndQuotas(t *testing.T) {
 		t.Fatalf("weekly schedule failed: %+v err=%v", wk, err)
 	}
 
+	m.CheckBossLoopOnce()
 	qReq := httptest.NewRequest(http.MethodGet, "/api/demon/quotas", nil)
 	qRW := httptest.NewRecorder()
 	m.ServeQuotas(qRW, qReq)
 	var qBody map[string]any
 	if err := json.Unmarshal(qRW.Body.Bytes(), &qBody); err != nil || qBody["success"] != true {
 		t.Fatalf("quotas response failed: %s", qRW.Body.String())
+	}
+	if qBody["last_boss_check_at"] == "" {
+		t.Fatalf("expected last_boss_check_at set after CheckBossLoopOnce: %+v", qBody)
+	}
+	provs, _ := qBody["providers"].([]any)
+	if len(provs) == 0 {
+		t.Fatalf("expected providers in quota response")
+	}
+}
+
+func TestProactiveBossFailoverPromotesNextInChain(t *testing.T) {
+	home := t.TempDir()
+	poolMgr := pool.NewManager(home, nil)
+	if _, err := poolMgr.Upsert(pool.Account{ID: "gem-1", Provider: "gemini", Label: "Gem", Model: "gemini-2.5-flash", Priority: 1, Enabled: true}, "k1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := poolMgr.Upsert(pool.Account{ID: "cust-1", Provider: "custom", Label: "DS", Model: "deepseek-chat", BaseURL: "http://127.0.0.1:9999", Priority: 2, Enabled: true}, "k2", ""); err != nil {
+		t.Fatal(err)
+	}
+	poolMgr.MarkResult("gem-1", true, 15, "429 quota")
+
+	m := NewManager(home, home, nil, nil, nil, nil)
+	m.Pool = poolMgr
+	boss := defaultBossConfig()
+	boss.BossAgent = "gemini"
+	boss.FailoverChain = []string{"gemini", "custom"}
+	if _, err := m.SetBossConfig(boss); err != nil {
+		t.Fatal(err)
+	}
+	m.checkProactiveBossFailover(boss)
+	after := m.GetBossConfig()
+	if after.BossAgent != "custom" {
+		t.Fatalf("expected proactive promotion to custom, got %q", after.BossAgent)
 	}
 }

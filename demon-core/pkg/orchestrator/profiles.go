@@ -35,6 +35,8 @@ type AgentProfile struct {
 	MindMarkdown     string   `json:"mind_markdown,omitempty"` // returned/updated with ~/.demon/minds/<id>.md
 	Tools            []string `json:"tools"`                   // shell, github, kaggle, rclone, connectors, web
 	Repos            []string `json:"repos"`                   // repo IDs or ["*"]
+	KaggleKernels    []string `json:"kaggle_kernels,omitempty"`
+	CustomTools      []string `json:"custom_tools,omitempty"`
 	PermissionMode   string   `json:"permission_mode"`         // turbo (default) | standard
 	CheckIntervalSec int      `json:"check_interval_sec,omitempty"`
 	CreatedBy        string   `json:"created_by,omitempty"` // user | boss | system
@@ -78,20 +80,35 @@ type ToolsConfig struct {
 	UpdatedAt      string `json:"updated_at,omitempty"`
 }
 
+// ModelQuotaItem represents one model's quota & reset countdown inside a provider.
+type ModelQuotaItem struct {
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	RemainingPct float64 `json:"remaining_pct"`
+	UsedPct      float64 `json:"used_pct"`
+	ResetInSec   int64   `json:"reset_in_sec,omitempty"`
+	ResetAt      string  `json:"reset_at,omitempty"`
+	Window       string  `json:"window,omitempty"` // live | pool | 5h | rpd
+	Status       string  `json:"status"`           // ready | low | cooldown | unavailable
+	Detail       string  `json:"detail,omitempty"`
+}
+
 // ProviderQuotaSummary exposes per-provider models, pooled accounts, and reset/cooldown telemetry.
 type ProviderQuotaSummary struct {
-	Provider        string               `json:"provider"`
-	Title           string               `json:"title"`
-	Kind            string               `json:"kind"` // cli | api | oauth | system
-	Installed       bool                 `json:"installed"`
-	ReadyAccounts   int                  `json:"ready_accounts"`
-	TotalAccounts   int                  `json:"total_accounts"`
-	CooldownAccounts int                 `json:"cooldown_accounts"`
-	RemainingPct    float64              `json:"remaining_pct"`
-	ResetInSec      int64                `json:"reset_in_sec,omitempty"`
-	ResetAt         string               `json:"reset_at,omitempty"`
-	Models          []string             `json:"models"`
-	Accounts        []pool.PublicAccount `json:"accounts,omitempty"`
+	Provider         string               `json:"provider"`
+	Title            string               `json:"title"`
+	Kind             string               `json:"kind"` // cli | api | oauth | system
+	Installed        bool                 `json:"installed"`
+	ReadyAccounts    int                  `json:"ready_accounts"`
+	TotalAccounts    int                  `json:"total_accounts"`
+	CooldownAccounts int                  `json:"cooldown_accounts"`
+	RemainingPct     float64              `json:"remaining_pct"`
+	ResetInSec       int64                `json:"reset_in_sec,omitempty"`
+	ResetAt          string               `json:"reset_at,omitempty"`
+	Note             string               `json:"note,omitempty"`
+	Models           []string             `json:"models"`
+	ModelQuotas      []ModelQuotaItem     `json:"model_quotas,omitempty"`
+	Accounts         []pool.PublicAccount `json:"accounts,omitempty"`
 }
 
 func (m *Manager) profilesPath() string {
@@ -254,25 +271,19 @@ func (m *Manager) GetProfile(query string) (AgentProfile, bool) {
 
 // UpsertProfile creates or updates a live agent profile and its .md mind file.
 func (m *Manager) UpsertProfile(in AgentProfile) (AgentProfile, error) {
+	explicitID := strings.TrimSpace(in.ID) != ""
 	in.Name = strings.TrimSpace(in.Name)
 	in.Provider = strings.ToLower(strings.TrimSpace(in.Provider))
 	if in.Provider == "" {
 		in.Provider = "opencode"
 	}
-	if in.ID == "" {
-		if in.IsTopBoss {
-			in.ID = "deamon-boss"
-		} else {
-			in.ID = sanitizeProfileID(in.Name)
-		}
-	} else {
-		in.ID = sanitizeProfileID(in.ID)
-	}
 	if in.Name == "" {
 		if in.IsTopBoss {
 			in.Name = "DEAMON Top Agent"
-		} else {
+		} else if in.ID != "" {
 			in.Name = in.ID
+		} else {
+			in.Name = in.Provider + " Agent"
 		}
 	}
 	if in.PermissionMode == "" {
@@ -297,6 +308,24 @@ func (m *Manager) UpsertProfile(in AgentProfile) (AgentProfile, error) {
 	list, err := m.loadProfilesLocked()
 	if err != nil {
 		return AgentProfile{}, err
+	}
+	if !explicitID {
+		if in.IsTopBoss {
+			in.ID = "deamon-boss"
+		} else {
+			base := sanitizeProfileID(in.Name)
+			cand := base
+			used := map[string]bool{}
+			for _, p := range list {
+				used[p.ID] = true
+			}
+			for n := 2; used[cand]; n++ {
+				cand = fmt.Sprintf("%s-%d", base, n)
+			}
+			in.ID = cand
+		}
+	} else {
+		in.ID = sanitizeProfileID(in.ID)
 	}
 	idx := -1
 	for i := range list {
@@ -456,10 +485,13 @@ func (m *Manager) RunAgentProfile(id, prompt, from, repoOverride string) (*TaskR
 		Repo:          repo,
 		AccountID:     prof.AccountID,
 		Model:         prof.Model,
+		IsBoss:        prof.IsTopBoss,
 		ProfileID:     prof.ID,
 		MindMarkdown:  prof.MindMarkdown,
 		AllowedTools:  prof.Tools,
 		AllowedRepos:  prof.Repos,
+		KaggleKernels: prof.KaggleKernels,
+		CustomTools:   prof.CustomTools,
 		CustomBaseURL: prof.CustomBaseURL,
 		CustomAPIKind: prof.CustomAPIKind,
 	})
@@ -847,6 +879,14 @@ func (m *Manager) ServeQuotas(w http.ResponseWriter, r *http.Request) {
 	}
 
 	opencodeModels := m.detectOpenCodeModels()
+	agyModelQuotas := m.fetchAGYModelQuotas()
+	agyModels := []string{"gemini-3-flash", "gemini-3-pro", "claude-sonnet-4-5"}
+	if len(agyModelQuotas) > 0 {
+		agyModels = make([]string, 0, len(agyModelQuotas))
+		for _, mq := range agyModelQuotas {
+			agyModels = append(agyModels, mq.Name)
+		}
+	}
 	customModels := []string{}
 	for _, a := range byProv["custom"] {
 		if a.Model != "" {
@@ -859,21 +899,24 @@ func (m *Manager) ServeQuotas(w http.ResponseWriter, r *http.Request) {
 		title  string
 		kind   string
 		models []string
+		note   string
 	}
 	catalog := []provMeta{
-		{"opencode", "OpenCode", "cli+api", opencodeModels},
-		{"gemini", "Google Gemini API", "api", []string{"gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-1.5-pro"}},
-		{"agy", "Antigravity (AGY)", "oauth", []string{"gemini-3-flash", "gemini-3-pro", "claude-sonnet-4-5"}},
-		{"codex", "Codex (OpenAI)", "oauth+api", []string{"gpt-5.3-codex", "gpt-5.2-codex", "o4-mini"}},
-		{"dsh", "DeepSeek Harness / API", "cli+api", []string{"deepseek-chat", "deepseek-reasoner"}},
-		{"custom", "Custom Compatible APIs", "custom", customModels},
-		{"claude", "Claude Code (Optional)", "cli+api", []string{"claude-sonnet-4-5", "claude-opus-4-5"}},
-		{"shell", "VM Shell (Direct Bash)", "system", []string{"bash"}},
+		{"opencode", "OpenCode", "cli+api", opencodeModels, "Free & custom models via OpenCode CLI"},
+		{"gemini", "Google Gemini API", "api", []string{"gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-1.5-pro"}, "Add multiple Gemini API keys to rotate quota"},
+		{"agy", "Antigravity (AGY)", "oauth", agyModels, "Live per-model quotas via AGY Hub"},
+		{"codex", "Codex (OpenAI)", "oauth+api", []string{"gpt-5.3-codex", "gpt-5.2-codex", "o4-mini"}, "ChatGPT Security device-code toggle OR OpenAI API key"},
+		{"dsh", "DeepSeek Harness / API", "cli+api", []string{"deepseek-chat", "deepseek-reasoner"}, "Node v24 auto-managed + DeepSeek API fallback"},
+		{"custom", "Custom Compatible APIs", "custom", customModels, "Any OpenAI / Anthropic / Gemini compatible base URL"},
+		{"claude", "Claude Code (Optional)", "cli+api", []string{"claude-sonnet-4-5", "claude-opus-4-5"}, "Optional — skipped automatically unless selected"},
+		{"shell", "VM Shell (Direct Bash)", "system", []string{"bash"}, "Direct GCP VM bash + GitHub / Kaggle CLI"},
 	}
 
 	agentReadiness := map[string]bool{}
+	agentSignedIn := map[string]bool{}
 	for _, ag := range m.ListAgents() {
 		agentReadiness[ag.ID] = ag.Installed
+		agentSignedIn[ag.ID] = ag.SignedIn
 	}
 
 	out := make([]ProviderQuotaSummary, 0, len(catalog))
@@ -899,12 +942,31 @@ func (m *Manager) ServeQuotas(w http.ResponseWriter, r *http.Request) {
 		pct := 0.0
 		if pm.id == "shell" {
 			pct = 100
+		} else if pm.id == "agy" && len(agyModelQuotas) > 0 {
+			var sum float64
+			for _, mq := range agyModelQuotas {
+				sum += mq.RemainingPct
+				if mq.ResetInSec > 0 && (earliestReset == 0 || mq.ResetInSec < earliestReset) {
+					earliestReset = mq.ResetInSec
+					resetAt = mq.ResetAt
+				}
+			}
+			pct = sum / float64(len(agyModelQuotas))
 		} else if len(accs) > 0 {
 			pct = float64(ready) * 100.0 / float64(len(accs))
-		} else if agentReadiness[pm.id] && pm.id != "claude" {
-			// CLI available on VM without pool override (e.g. OpenCode free models)
+		} else if agentSignedIn[pm.id] && pm.id != "claude" {
+			pct = 100
+		} else if agentReadiness[pm.id] && (pm.id == "opencode" || pm.id == "shell") {
 			pct = 100
 		}
+
+		var modelQuotas []ModelQuotaItem
+		if pm.id == "agy" && len(agyModelQuotas) > 0 {
+			modelQuotas = agyModelQuotas
+		} else {
+			modelQuotas = buildProviderModelQuotas(pm.id, pm.models, accs, installed, agentSignedIn[pm.id], pct, earliestReset, resetAt)
+		}
+
 		row := ProviderQuotaSummary{
 			Provider:         pm.id,
 			Title:            pm.title,
@@ -916,7 +978,9 @@ func (m *Manager) ServeQuotas(w http.ResponseWriter, r *http.Request) {
 			RemainingPct:     pct,
 			ResetInSec:       earliestReset,
 			ResetAt:          resetAt,
+			Note:             pm.note,
 			Models:           pm.models,
+			ModelQuotas:      modelQuotas,
 			Accounts:         accs,
 		}
 		out = append(out, row)
@@ -926,24 +990,207 @@ func (m *Manager) ServeQuotas(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nextInChain := ""
+	nxtQueue := make([]string, 0, len(boss.FailoverChain))
 	for _, c := range boss.FailoverChain {
 		if c != resolvedBoss {
-			nextInChain = c
-			break
+			if nextInChain == "" {
+				nextInChain = c
+			}
+			nxtQueue = append(nxtQueue, c)
 		}
 	}
 
+	m.bossLoopMu.Lock()
+	lastCheck := ""
+	if !m.lastBossCheckAt.IsZero() {
+		lastCheck = m.lastBossCheckAt.UTC().Format(time.RFC3339)
+	}
+	m.bossLoopMu.Unlock()
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success":         true,
-		"boss":            boss,
-		"resolved_boss":   resolvedBoss,
-		"resolved_worker": resolvedWorker,
-		"boss_quota":      bossQuota,
-		"next_up":         nextInChain,
-		"failover_chain":  boss.FailoverChain,
-		"providers":       out,
-		"timestamp":       time.Now().UTC().Format(time.RFC3339),
+		"success":                    true,
+		"boss":                       boss,
+		"resolved_boss":              resolvedBoss,
+		"resolved_worker":            resolvedWorker,
+		"boss_quota":                 bossQuota,
+		"next_up":                    nextInChain,
+		"nxt_queue":                  nxtQueue,
+		"failover_chain":             boss.FailoverChain,
+		"boss_loop_enabled":          boss.BossLoopEnabled,
+		"boss_check_interval_sec":    boss.CheckIntervalSec,
+		"auto_promote_threshold_pct": boss.AutoPromoteThresholdPct,
+		"last_boss_check_at":         lastCheck,
+		"boss_running":               m.hasActiveBossTask(),
+		"providers":                  out,
+		"timestamp":                  time.Now().UTC().Format(time.RFC3339),
 	})
+}
+
+func buildProviderModelQuotas(
+	provider string,
+	models []string,
+	accs []pool.PublicAccount,
+	installed, signedIn bool,
+	provPct float64,
+	resetInSec int64,
+	resetAt string,
+) []ModelQuotaItem {
+	now := time.Now().UTC()
+	out := make([]ModelQuotaItem, 0, len(models)+len(accs))
+	if len(accs) > 0 && (provider == "gemini" || provider == "custom") {
+		seen := map[string]bool{}
+		for _, a := range accs {
+			mName := a.Model
+			if mName == "" {
+				mName = a.Label
+			}
+			if seen[a.ID+":"+mName] {
+				continue
+			}
+			seen[a.ID+":"+mName] = true
+			rem := 100.0
+			st := "ready"
+			if a.Status == "cooldown" {
+				rem = 0
+				st = "cooldown"
+			}
+			out = append(out, ModelQuotaItem{
+				ID:           mName,
+				Name:         fmt.Sprintf("%s (%s)", mName, a.Label),
+				RemainingPct: rem,
+				UsedPct:      100 - rem,
+				ResetInSec:   a.CooldownLeftSec,
+				ResetAt:      a.QuotaResetAt,
+				Window:       "pool",
+				Status:       st,
+				Detail:       fmt.Sprintf("%d ok · %d hits", a.SuccessCount, a.QuotaHits),
+			})
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	status := "ready"
+	switch {
+	case !installed && len(accs) == 0:
+		status = "unavailable"
+	case len(accs) > 0 && provPct <= 0:
+		status = "cooldown"
+	case len(accs) == 0 && !signedIn && provider != "opencode" && provider != "shell":
+		status = "unavailable"
+	case provPct > 0 && provPct <= 15:
+		status = "low"
+	}
+	if status == "unavailable" {
+		provPct = 0
+	}
+	_ = now
+	for _, mdl := range models {
+		out = append(out, ModelQuotaItem{
+			ID:           mdl,
+			Name:         mdl,
+			RemainingPct: provPct,
+			UsedPct:      100 - provPct,
+			ResetInSec:   resetInSec,
+			ResetAt:      resetAt,
+			Window:       "pool",
+			Status:       status,
+		})
+	}
+	return out
+}
+
+func (m *Manager) fetchAGYModelQuotas() []ModelQuotaItem {
+	if m.HubManager == nil || !m.HubManager.Running() || strings.TrimSpace(m.HubManager.HubPort) == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	endpoint := fmt.Sprintf("http://127.0.0.1:%s/exa.language_server_pb.LanguageServerService/GetAvailableModels", strings.TrimSpace(m.HubManager.HubPort))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewBufferString("{}"))
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if csrf := strings.TrimSpace(m.HubManager.CurrentCsrf()); csrf != "" {
+		req.Header.Set("x-codeium-csrf-token", csrf)
+	}
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil || resp == nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil
+	}
+	var raw struct {
+		ClientModelConfigs []struct {
+			Label        string `json:"label"`
+			ModelOrAlias struct {
+				Model string `json:"model"`
+			} `json:"modelOrAlias"`
+			QuotaInfo struct {
+				RemainingFraction *float64 `json:"remainingFraction"`
+				ResetTime         string   `json:"resetTime"`
+			} `json:"quotaInfo"`
+		} `json:"clientModelConfigs"`
+	}
+	if json.Unmarshal(body, &raw) != nil || len(raw.ClientModelConfigs) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	out := make([]ModelQuotaItem, 0, len(raw.ClientModelConfigs))
+	seen := map[string]bool{}
+	for _, cfg := range raw.ClientModelConfigs {
+		id := strings.TrimSpace(cfg.ModelOrAlias.Model)
+		name := strings.TrimSpace(cfg.Label)
+		if name == "" {
+			name = id
+		}
+		if id == "" {
+			id = name
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		rem := 100.0
+		if cfg.QuotaInfo.RemainingFraction != nil {
+			rem = *cfg.QuotaInfo.RemainingFraction * 100.0
+			if rem < 0 {
+				rem = 0
+			} else if rem > 100 {
+				rem = 100
+			}
+		}
+		var resetSec int64
+		if cfg.QuotaInfo.ResetTime != "" {
+			if t, perr := time.Parse(time.RFC3339, cfg.QuotaInfo.ResetTime); perr == nil && t.After(now) {
+				resetSec = int64(t.Sub(now).Seconds())
+			}
+		}
+		st := "ready"
+		if rem <= 0 {
+			st = "cooldown"
+		} else if rem <= 15 {
+			st = "low"
+		}
+		out = append(out, ModelQuotaItem{
+			ID:           id,
+			Name:         name,
+			RemainingPct: rem,
+			UsedPct:      100 - rem,
+			ResetInSec:   resetSec,
+			ResetAt:      cfg.QuotaInfo.ResetTime,
+			Window:       "live",
+			Status:       st,
+		})
+	}
+	return out
 }
 
 func (m *Manager) detectOpenCodeModels() []string {

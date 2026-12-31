@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -40,6 +41,65 @@ func envSliceToMap(env []string) map[string]string {
 	return out
 }
 
+func shouldEnableShellTool(envMap map[string]string) bool {
+	if strings.EqualFold(strings.TrimSpace(envMap["DEMON_AGENT_ROLE"]), "boss") {
+		return true
+	}
+	allowed := strings.TrimSpace(envMap["DEMON_ALLOWED_TOOLS"])
+	if allowed == "" {
+		return true
+	}
+	for _, item := range strings.Split(allowed, ",") {
+		switch strings.ToLower(strings.TrimSpace(item)) {
+		case "shell", "github", "kaggle", "rclone":
+			return true
+		}
+	}
+	return false
+}
+
+func runScopedShell(ctx context.Context, workDir string, env []string, cmdStr string) string {
+	cmdCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	sh := "/bin/bash"
+	if _, err := os.Stat(sh); err != nil {
+		sh = "/bin/sh"
+	}
+	c := exec.CommandContext(cmdCtx, sh, "-lc", cmdStr)
+	if strings.TrimSpace(workDir) != "" {
+		c.Dir = workDir
+	}
+	c.Env = env
+	out, err := c.CombinedOutput()
+	txt := strings.TrimSpace(string(out))
+	if len(txt) > 16*1024 {
+		txt = txt[:16*1024] + "\n...[truncated]"
+	}
+	if err != nil {
+		if txt == "" {
+			return "ERROR: " + err.Error()
+		}
+		return fmt.Sprintf("EXIT ERROR (%v):\n%s", err, txt)
+	}
+	if txt == "" {
+		return "(exit 0, empty output)"
+	}
+	return txt
+}
+
+func formatThoughtAnswer(thoughts, answers []string) string {
+	var b strings.Builder
+	if t := strings.TrimSpace(strings.Join(thoughts, "\n")); t != "" {
+		b.WriteString("[Thought]\n")
+		b.WriteString(t)
+		b.WriteString("\n\n")
+	}
+	if a := strings.TrimSpace(strings.Join(answers, "\n")); a != "" {
+		b.WriteString(a)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func (m *Manager) runAPIAttempt(
 	ctx context.Context,
 	rec *TaskRecord,
@@ -65,12 +125,13 @@ func (m *Manager) runAPIAttempt(
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(envMap["DEMON_CUSTOM_BASE_URL"])
 	}
+	allowShell := shouldEnableShellTool(envMap)
 	if agent == "gemini" || apiKind == "gemini" {
 		apiKey = firstNonEmptyEnv(envMap, "GEMINI_API_KEY", "GOOGLE_API_KEY", "API_KEY")
 		if model == "" {
 			model = "gemini-2.5-flash"
 		}
-		return m.callGeminiAPI(ctx, rec, baseURL, apiKey, model, systemPrompt, prompt)
+		return m.callGeminiAPI(ctx, rec, baseURL, apiKey, model, systemPrompt, prompt, env, allowShell)
 	}
 
 	if apiKind == "anthropic" {
@@ -78,15 +139,16 @@ func (m *Manager) runAPIAttempt(
 		return m.callAnthropicAPI(ctx, rec, baseURL, apiKey, model, systemPrompt, prompt)
 	}
 
-	// OpenAI-compatible (OpenAI, DeepSeek API, OpenRouter, Groq, vLLM, etc.)
 	apiKey = firstNonEmptyEnv(envMap, "API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY")
-	return m.callOpenAICompatAPI(ctx, rec, baseURL, apiKey, model, systemPrompt, prompt)
+	return m.callOpenAICompatAPI(ctx, rec, baseURL, apiKey, model, systemPrompt, prompt, env, allowShell)
 }
 
 func (m *Manager) callGeminiAPI(
 	ctx context.Context,
 	rec *TaskRecord,
 	baseURL, apiKey, model, systemPrompt, prompt string,
+	env []string,
+	allowShell bool,
 ) (int, string, error) {
 	if apiKey == "" {
 		return 1, "missing GEMINI_API_KEY in pool", fmt.Errorf("missing GEMINI_API_KEY")
@@ -96,64 +158,126 @@ func (m *Manager) callGeminiAPI(
 	}
 	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", strings.TrimRight(baseURL, "/"), model, apiKey)
 
-	payload := map[string]any{
-		"contents": []map[string]any{
-			{
-				"role": "user",
-				"parts": []map[string]string{
-					{"text": prompt},
+	contents := []map[string]any{
+		{
+			"role":  "user",
+			"parts": []map[string]any{{"text": prompt}},
+		},
+	}
+	toolsDecl := []map[string]any{
+		{
+			"functionDeclarations": []map[string]any{
+				{
+					"name":        "run_command",
+					"description": "Execute bash/shell commands on DEAMON VM including $DEMON_BIN --ctl, git, kaggle, and rclone.",
+					"parameters": map[string]any{
+						"type": "OBJECT",
+						"properties": map[string]any{
+							"command": map[string]any{"type": "STRING", "description": "Shell command to run"},
+						},
+						"required": []string{"command"},
+					},
 				},
 			},
 		},
 	}
-	if strings.TrimSpace(systemPrompt) != "" {
-		payload["systemInstruction"] = map[string]any{
-			"parts": []map[string]string{
-				{"text": systemPrompt},
-			},
-		}
-	}
 
-	status, body, err := postJSON(ctx, endpoint, payload, nil)
-	if err != nil {
-		msg := err.Error()
-		rec.appendOutput(msg + "\n")
-		return 1, msg, err
-	}
-	if status >= 400 {
-		msg := fmt.Sprintf("Gemini HTTP %d: %s", status, strings.TrimSpace(string(body)))
-		rec.appendOutput(msg + "\n")
-		return status, msg, fmt.Errorf("gemini returned %d", status)
-	}
-
-	var parsed struct {
-		Candidates []struct {
-			Content struct {
-				Parts []struct {
-					Text    string `json:"text"`
-					Thought bool   `json:"thought"`
-				} `json:"parts"`
-			} `json:"content"`
-		} `json:"candidates"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		txt := string(body)
-		rec.appendOutput(txt + "\n")
-		return 0, txt, nil
-	}
-	var out strings.Builder
-	for _, c := range parsed.Candidates {
-		for _, p := range c.Content.Parts {
-			if strings.TrimSpace(p.Text) != "" {
-				if p.Thought {
-					out.WriteString("[Thought]\n")
-				}
-				out.WriteString(p.Text)
-				out.WriteString("\n")
+	var thoughts []string
+	var answers []string
+	includeTools := allowShell
+	for turn := 0; turn < 6; turn++ {
+		payload := map[string]any{"contents": contents}
+		if strings.TrimSpace(systemPrompt) != "" {
+			payload["systemInstruction"] = map[string]any{
+				"parts": []map[string]string{{"text": systemPrompt}},
 			}
 		}
+		if includeTools {
+			payload["tools"] = toolsDecl
+		}
+		status, body, err := postJSON(ctx, endpoint, payload, nil)
+		if err != nil {
+			msg := err.Error()
+			rec.appendOutput(msg + "\n")
+			return 1, msg, err
+		}
+		if status == 400 && includeTools && strings.Contains(strings.ToLower(string(body)), "tool") {
+			includeTools = false
+			turn--
+			continue
+		}
+		if status >= 400 {
+			msg := fmt.Sprintf("Gemini HTTP %d: %s", status, strings.TrimSpace(string(body)))
+			rec.appendOutput(msg + "\n")
+			return status, msg, fmt.Errorf("gemini returned %d", status)
+		}
+
+		var parsed struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						Text         string `json:"text"`
+						Thought      bool   `json:"thought"`
+						FunctionCall *struct {
+							Name string         `json:"name"`
+							Args map[string]any `json:"args"`
+						} `json:"functionCall"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			txt := string(body)
+			rec.appendOutput(txt + "\n")
+			return 0, txt, nil
+		}
+
+		var modelParts []map[string]any
+		var funcResps []map[string]any
+		for _, c := range parsed.Candidates {
+			for _, p := range c.Content.Parts {
+				if p.FunctionCall != nil && strings.EqualFold(p.FunctionCall.Name, "run_command") {
+					cmdStr, _ := p.FunctionCall.Args["command"].(string)
+					if strings.TrimSpace(cmdStr) != "" {
+						rec.appendOutput(fmt.Sprintf("[Tool: run_command] $ %s\n", cmdStr))
+						res := runScopedShell(ctx, rec.Cwd, env, cmdStr)
+						rec.appendOutput(res + "\n")
+						modelParts = append(modelParts, map[string]any{
+							"functionCall": map[string]any{
+								"name": p.FunctionCall.Name,
+								"args": p.FunctionCall.Args,
+							},
+						})
+						funcResps = append(funcResps, map[string]any{
+							"functionResponse": map[string]any{
+								"name":     p.FunctionCall.Name,
+								"response": map[string]any{"output": res},
+							},
+						})
+					}
+					continue
+				}
+				if strings.TrimSpace(p.Text) != "" {
+					modelParts = append(modelParts, map[string]any{"text": p.Text})
+					if p.Thought {
+						thoughts = append(thoughts, strings.TrimSpace(p.Text))
+					} else {
+						answers = append(answers, strings.TrimSpace(p.Text))
+					}
+				}
+			}
+		}
+		if len(funcResps) > 0 && includeTools {
+			contents = append(contents,
+				map[string]any{"role": "model", "parts": modelParts},
+				map[string]any{"role": "user", "parts": funcResps},
+			)
+			continue
+		}
+		break
 	}
-	final := strings.TrimSpace(out.String())
+
+	final := formatThoughtAnswer(thoughts, answers)
 	if final == "" {
 		final = "(empty Gemini response)"
 	}
@@ -168,6 +292,8 @@ func (m *Manager) callOpenAICompatAPI(
 	ctx context.Context,
 	rec *TaskRecord,
 	baseURL, apiKey, model, systemPrompt, prompt string,
+	env []string,
+	allowShell bool,
 ) (int, string, error) {
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
@@ -182,50 +308,121 @@ func (m *Manager) callOpenAICompatAPI(
 	if !strings.HasSuffix(endpoint, "/chat/completions") {
 		endpoint += "/chat/completions"
 	}
-	msgs := []map[string]string{}
+	msgs := []map[string]any{}
 	if strings.TrimSpace(systemPrompt) != "" {
-		msgs = append(msgs, map[string]string{"role": "system", "content": systemPrompt})
+		msgs = append(msgs, map[string]any{"role": "system", "content": systemPrompt})
 	}
-	msgs = append(msgs, map[string]string{"role": "user", "content": prompt})
+	msgs = append(msgs, map[string]any{"role": "user", "content": prompt})
 
 	headers := map[string]string{"Authorization": "Bearer " + apiKey}
-	status, body, err := postJSON(ctx, endpoint, map[string]any{
-		"model":    model,
-		"messages": msgs,
-	}, headers)
-	if err != nil {
-		msg := err.Error()
-		rec.appendOutput(msg + "\n")
-		return 1, msg, err
+	tools := []map[string]any{
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "run_command",
+				"description": "Execute bash/shell commands on DEAMON VM including $DEMON_BIN --ctl, git, kaggle, and rclone.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"command": map[string]any{"type": "string", "description": "Shell command to execute"},
+					},
+					"required": []string{"command"},
+				},
+			},
+		},
 	}
-	if status >= 400 {
-		msg := fmt.Sprintf("API HTTP %d: %s", status, strings.TrimSpace(string(body)))
-		rec.appendOutput(msg + "\n")
-		return status, msg, fmt.Errorf("api returned %d", status)
-	}
-	var parsed struct {
-		Choices []struct {
-			Message struct {
-				Content          string `json:"content"`
-				ReasoningContent string `json:"reasoning_content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		txt := string(body)
-		rec.appendOutput(txt + "\n")
-		return 0, txt, nil
-	}
-	var out strings.Builder
-	for _, c := range parsed.Choices {
-		if rc := strings.TrimSpace(c.Message.ReasoningContent); rc != "" {
-			out.WriteString("[Thought]\n" + rc + "\n\n")
+
+	var thoughts []string
+	var answers []string
+	includeTools := allowShell
+	for turn := 0; turn < 6; turn++ {
+		payload := map[string]any{
+			"model":    model,
+			"messages": msgs,
 		}
-		if ct := strings.TrimSpace(c.Message.Content); ct != "" {
-			out.WriteString(ct + "\n")
+		if includeTools {
+			payload["tools"] = tools
 		}
+		status, body, err := postJSON(ctx, endpoint, payload, headers)
+		if err != nil {
+			msg := err.Error()
+			rec.appendOutput(msg + "\n")
+			return 1, msg, err
+		}
+		if status == 400 && includeTools && strings.Contains(strings.ToLower(string(body)), "tool") {
+			includeTools = false
+			turn--
+			continue
+		}
+		if status >= 400 {
+			msg := fmt.Sprintf("API HTTP %d: %s", status, strings.TrimSpace(string(body)))
+			rec.appendOutput(msg + "\n")
+			return status, msg, fmt.Errorf("api returned %d", status)
+		}
+		var parsed struct {
+			Choices []struct {
+				Message struct {
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					ToolCalls        []struct {
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			txt := string(body)
+			rec.appendOutput(txt + "\n")
+			return 0, txt, nil
+		}
+
+		executedTool := false
+		for _, c := range parsed.Choices {
+			if rc := strings.TrimSpace(c.Message.ReasoningContent); rc != "" {
+				thoughts = append(thoughts, rc)
+			}
+			if ct := strings.TrimSpace(c.Message.Content); ct != "" {
+				answers = append(answers, ct)
+			}
+			if len(c.Message.ToolCalls) > 0 && includeTools {
+				msgs = append(msgs, map[string]any{
+					"role":       "assistant",
+					"content":    c.Message.Content,
+					"tool_calls": c.Message.ToolCalls,
+				})
+				for _, tc := range c.Message.ToolCalls {
+					var argObj struct {
+						Command string `json:"command"`
+					}
+					_ = json.Unmarshal([]byte(tc.Function.Arguments), &argObj)
+					cmdStr := strings.TrimSpace(argObj.Command)
+					res := "unsupported tool"
+					if strings.EqualFold(tc.Function.Name, "run_command") && cmdStr != "" {
+						rec.appendOutput(fmt.Sprintf("[Tool: run_command] $ %s\n", cmdStr))
+						res = runScopedShell(ctx, rec.Cwd, env, cmdStr)
+						rec.appendOutput(res + "\n")
+					}
+					msgs = append(msgs, map[string]any{
+						"role":         "tool",
+						"tool_call_id": tc.ID,
+						"content":      res,
+					})
+					executedTool = true
+				}
+			}
+		}
+		if executedTool {
+			continue
+		}
+		break
 	}
-	final := strings.TrimSpace(out.String())
+
+	final := formatThoughtAnswer(thoughts, answers)
 	if final == "" {
 		final = "(empty response)"
 	}
