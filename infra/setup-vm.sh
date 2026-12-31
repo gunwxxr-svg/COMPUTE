@@ -105,6 +105,7 @@ sudo systemctl enable demon
 if [ -f /tmp/demon ]; then
   cp /tmp/demon /opt/demon/demon
   chmod 755 /opt/demon/demon
+  sudo ln -sf /opt/demon/demon /usr/local/bin/demon || ln -sf /opt/demon/demon /usr/local/bin/demon || true
   sudo systemctl restart demon
 fi
 

@@ -250,7 +250,7 @@ func (m *Manager) SelfUpgrade(ctx context.Context, assetURL string) (map[string]
 		if out, err := exec.CommandContext(ctx, "scp", scpArgs...).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("scp to VM-2 failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
-		canaryScript := "chmod +x /tmp/demon-canary && /tmp/demon-canary --mode-json && sudo mv /tmp/demon-canary /opt/demon/demon && sudo systemctl restart demon && sleep 3 && curl -fsS http://127.0.0.1:1234/api/health"
+		canaryScript := "chmod +x /tmp/demon-canary && /tmp/demon-canary --mode-json && sudo mv /tmp/demon-canary /opt/demon/demon && sudo ln -sf /opt/demon/demon /usr/local/bin/demon && sudo systemctl restart demon && sleep 3 && curl -fsS http://127.0.0.1:1234/api/health"
 		sshArgs := append(m.sshArgs(key, user, host), canaryScript)
 		if out, err := exec.CommandContext(ctx, "ssh", sshArgs...).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("VM-2 canary verification failed (VM-1 untouched): %v (%s)", err, strings.TrimSpace(string(out)))
@@ -270,6 +270,11 @@ func (m *Manager) SelfUpgrade(ctx context.Context, assetURL string) (map[string]
 	_ = os.Chmod(liveBin+".tmp", 0o755)
 	if err := os.Rename(liveBin+".tmp", liveBin); err != nil {
 		return nil, fmt.Errorf("atomic swap failed: %w", err)
+	}
+	// Ensure global `demon` command in /usr/local/bin always points to the upgraded binary.
+	_ = os.Remove("/usr/local/bin/demon")
+	if err := os.Symlink(liveBin, "/usr/local/bin/demon"); err != nil {
+		_ = exec.Command("sudo", "ln", "-sf", liveBin, "/usr/local/bin/demon").Run()
 	}
 
 	// Schedule detached systemd restart so HTTP response completes first

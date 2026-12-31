@@ -231,3 +231,45 @@ func TestWebProxy(t *testing.T) {
 }
 
 func mustURL(s string) *url.URL { u, _ := url.Parse(s); return u }
+
+func TestProxyWebSocketInjectsCsrfInFrameAndHeader(t *testing.T) {
+	secToken := "abcdefghijkl"
+	framed := security.BuildFramedHeader(secToken)
+	hubPort, seen := fakeHub(t, framed)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ProxyWebSocket(w, r, "127.0.0.1:"+hubPort, framed, testCsrf)
+	}))
+	defer srv.Close()
+
+	wsURL := strings.Replace(srv.URL, "http://", "ws://", 1) + "/connect-websocket"
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Origin": {srv.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	if got := <-seen; got != "ws-origin=http://127.0.0.1:"+hubPort {
+		t.Fatalf("unexpected origin forwarded to hub: %s", got)
+	}
+
+	// Simulate Android HubWebSocket sending "true" placeholder inside start frame
+	start := `{"id":1,"procedure":"/exa.seat_management_pb.SeatManagementService/GetAuthStatus","headers":{"Content-Type":["application/json"],"x-codeium-csrf-token":["true"]},"payload":{}}`
+	if err := ws.WriteMessage(websocket.TextMessage, []byte(start)); err != nil {
+		t.Fatal(err)
+	}
+	_, echo, err := ws.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frame struct {
+		Headers map[string][]string `json:"headers"`
+	}
+	if err := json.Unmarshal(echo, &frame); err != nil {
+		t.Fatal(err)
+	}
+	if len(frame.Headers[framed]) == 0 || frame.Headers[framed][0] != testCsrf || frame.Headers[security.DefaultHeader] != nil {
+		t.Fatalf("expected rewritten framed header %s=%s, got headers=%v", framed, testCsrf, frame.Headers)
+	}
+}
+

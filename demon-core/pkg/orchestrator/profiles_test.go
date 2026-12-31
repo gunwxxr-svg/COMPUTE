@@ -195,3 +195,76 @@ func TestProactiveBossFailoverPromotesNextInChain(t *testing.T) {
 		t.Fatalf("expected proactive promotion to custom, got %q", after.BossAgent)
 	}
 }
+
+func TestNestedSubagentHierarchyAndLiveThread(t *testing.T) {
+	home := t.TempDir()
+	m := NewManager(home, home, nil, nil, nil, nil)
+
+	lead, err := m.UpsertProfile(AgentProfile{
+		ID:       "content-lead",
+		Name:     "Content Lead",
+		Role:     "Project Lead",
+		Provider: "shell",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := m.UpsertProfile(AgentProfile{
+		ID:       "script-writer",
+		Name:     "Script Writer",
+		Role:     "Writer",
+		ParentID: lead.ID,
+		Provider: "shell",
+	})
+	if err != nil || child.ParentID != "content-lead" {
+		t.Fatalf("expected parent_id content-lead, got %+v err=%v", child, err)
+	}
+	grandchild, err := m.UpsertProfile(AgentProfile{
+		ID:       "seo-checker",
+		Name:     "SEO Checker",
+		Role:     "QA",
+		ParentID: child.ID,
+		Provider: "shell",
+	})
+	if err != nil || grandchild.ParentID != "script-writer" {
+		t.Fatalf("expected nested parent_id script-writer, got %+v err=%v", grandchild, err)
+	}
+
+	// Verify live step shows while working and clears on completion; live task output appears in GetThread
+	rec, err := m.RunAgentProfile(child.ID, "echo STEP_ONE; sleep 0.25; echo STEP_TWO", "boss", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetProfileLiveStep(child.ID, "$ echo STEP_ONE")
+	pLive, ok := m.GetProfile(child.ID)
+	if !ok || pLive.Status != "working" || pLive.LiveStep == "" {
+		t.Fatalf("expected live_step on working profile, got %+v", pLive)
+	}
+	liveMsgs := m.GetThread(child.ID)
+	if len(liveMsgs) < 2 || liveMsgs[len(liveMsgs)-1].Status != "running" {
+		t.Fatalf("expected live running message in thread, got %+v", liveMsgs)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		pNow, _ := m.GetProfile(child.ID)
+		if pNow.Status == "idle" {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	finalProf, _ := m.GetProfile(child.ID)
+	if finalProf.Status != "idle" || finalProf.LiveStep != "" {
+		t.Fatalf("expected finished idle profile with cleared live_step for task %s, got %+v", rec.ID, finalProf)
+	}
+
+	// Deleting middle parent re-parents grandchild cleanly to content-lead
+	if err := m.DeleteProfile(child.ID); err != nil {
+		t.Fatal(err)
+	}
+	gcAfter, ok := m.GetProfile(grandchild.ID)
+	if !ok || gcAfter.ParentID != "content-lead" {
+		t.Fatalf("expected grandchild re-parented to content-lead, got %+v", gcAfter)
+	}
+}
+

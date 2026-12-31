@@ -1,12 +1,11 @@
 {
-  "version_code": 10004,
-  "version_name": "1.0.0-deamon.5",
+  "version_code": 10005,
+  "version_name": "1.0.0-deamon.6",
   "channel": "stable",
   "release_notes": [
-    "DEAMON v1.0.0-deamon.5 by X",
-    "Server-side Turbo auto-approve across OpenCode, Claude, Codex, and DeepSeek Harness (zero interactive approval popups)",
-    "15-second autonomous Top Boss monitor & proactive NXT quota failover promotion",
-    "Direct Gemini & DeepSeek/OpenAI compatible tool-calling loop with VM/CTL shell & separated Thought blocks",
-    "Live per-model AGY Hub & pool quota telemetry inside /api/demon/quotas and multi-agent unique ID creation on the same model"
+    "DEAMON v1.0.0-deamon.6 by X",
+    "Fixed /connect-websocket JSON start-frame CSRF rewriting via hub.ProxyWebSocket so AGY RPCs work remotely",
+    "Global /usr/local/bin/demon symlink created automatically during install & self-upgrade",
+    "Nested Subagent hierarchy (parent_id + Team Lead delegation via --parent) and live streaming command preview (live_step + live running thread)"
   ]
 }

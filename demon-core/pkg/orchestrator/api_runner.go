@@ -239,9 +239,19 @@ func (m *Manager) callGeminiAPI(
 				if p.FunctionCall != nil && strings.EqualFold(p.FunctionCall.Name, "run_command") {
 					cmdStr, _ := p.FunctionCall.Args["command"].(string)
 					if strings.TrimSpace(cmdStr) != "" {
+						if rec.ProfileID != "" {
+							stepCmd := strings.TrimSpace(cmdStr)
+							if len(stepCmd) > 72 {
+								stepCmd = stepCmd[:72] + "..."
+							}
+							m.SetProfileLiveStep(rec.ProfileID, "$ "+stepCmd)
+						}
 						rec.appendOutput(fmt.Sprintf("[Tool: run_command] $ %s\n", cmdStr))
 						res := runScopedShell(ctx, rec.Cwd, env, cmdStr)
 						rec.appendOutput(res + "\n")
+						if rec.ProfileID != "" {
+							m.SetProfileLiveStep(rec.ProfileID, "Thinking...")
+						}
 						modelParts = append(modelParts, map[string]any{
 							"functionCall": map[string]any{
 								"name": p.FunctionCall.Name,
@@ -403,9 +413,19 @@ func (m *Manager) callOpenAICompatAPI(
 					cmdStr := strings.TrimSpace(argObj.Command)
 					res := "unsupported tool"
 					if strings.EqualFold(tc.Function.Name, "run_command") && cmdStr != "" {
+						if rec.ProfileID != "" {
+							stepCmd := cmdStr
+							if len(stepCmd) > 72 {
+								stepCmd = stepCmd[:72] + "..."
+							}
+							m.SetProfileLiveStep(rec.ProfileID, "$ "+stepCmd)
+						}
 						rec.appendOutput(fmt.Sprintf("[Tool: run_command] $ %s\n", cmdStr))
 						res = runScopedShell(ctx, rec.Cwd, env, cmdStr)
 						rec.appendOutput(res + "\n")
+						if rec.ProfileID != "" {
+							m.SetProfileLiveStep(rec.ProfileID, "Thinking...")
+						}
 					}
 					msgs = append(msgs, map[string]any{
 						"role":         "tool",

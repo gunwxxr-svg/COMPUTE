@@ -694,7 +694,14 @@ func (m *Manager) CheckBossLoopOnce() bool {
 		if p.IsTopBoss {
 			continue
 		}
-		line := fmt.Sprintf("- %s (%s, %s/%s): status=%s", p.Name, p.ID, p.Provider, p.Model, p.Status)
+		parentNote := ""
+		if p.ParentID != "" {
+			parentNote = ", parent=" + p.ParentID
+		}
+		line := fmt.Sprintf("- %s (%s, %s/%s%s): status=%s", p.Name, p.ID, p.Provider, p.Model, parentNote, p.Status)
+		if p.LiveStep != "" {
+			line += " | step=" + p.LiveStep
+		}
 		if p.LastSummary != "" {
 			line += " | last=" + p.LastSummary
 		}

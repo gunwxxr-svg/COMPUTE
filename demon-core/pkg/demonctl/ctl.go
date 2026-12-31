@@ -137,20 +137,44 @@ func Run(args []string) int {
 	case "agent-list":
 		method, path = http.MethodGet, "/api/demon/agent-profiles"
 	case "agent-create":
-		if len(args) < 4 {
-			fmt.Fprintln(os.Stderr, "usage: demon --ctl agent-create <name> <provider> <model> [mind_markdown]")
+		parentID := strings.TrimSpace(os.Getenv("DEMON_AGENT_PROFILE"))
+		if strings.EqualFold(parentID, "deamon-boss") {
+			parentID = ""
+		}
+		teamID := ""
+		var pos []string
+		for i := 1; i < len(args); i++ {
+			switch args[i] {
+			case "--parent":
+				if i+1 < len(args) {
+					parentID = strings.TrimSpace(args[i+1])
+					i++
+				}
+			case "--team":
+				if i+1 < len(args) {
+					teamID = strings.TrimSpace(args[i+1])
+					i++
+				}
+			default:
+				pos = append(pos, args[i])
+			}
+		}
+		if len(pos) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: demon --ctl agent-create [--parent <id>] [--team <id>] <name> <provider> <model> [mind_markdown]")
 			return 2
 		}
 		mind := ""
-		if len(args) > 4 {
-			mind = strings.Join(args[4:], " ")
+		if len(pos) > 3 {
+			mind = strings.Join(pos[3:], " ")
 		}
 		method, path = http.MethodPost, "/api/demon/agent-profiles/upsert"
 		payload = map[string]any{
-			"name":          args[1],
-			"provider":      args[2],
-			"model":         args[3],
+			"name":          pos[0],
+			"provider":      pos[1],
+			"model":         pos[2],
 			"mind_markdown": mind,
+			"parent_id":     parentID,
+			"team_id":       teamID,
 			"created_by":    "boss",
 		}
 	case "agent-run":

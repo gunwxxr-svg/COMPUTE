@@ -941,13 +941,31 @@ func run(options devicelink.Options, args []string) int {
 	hubRP.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		http.Error(w, "AGY Hub unavailable: "+err.Error(), http.StatusBadGateway)
 	}
-	mux.Handle("/hub", hubRP)
-	mux.Handle("/hub/", hubRP)
-	mux.Handle("/connect-websocket", hubRP)
+	serveHubRoute := func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			targetHdr := framedHeader
+			var csrf string
+			if h.HubManager != nil {
+				if h.HubManager.NoPatch {
+					targetHdr = security.DefaultHeader
+				}
+				csrf = h.HubManager.CurrentCsrf()
+				if csrf == "" {
+					csrf = h.HubManager.FetchCsrfToken()
+				}
+			}
+			hub.ProxyWebSocket(w, r, hubTarget.Host, targetHdr, csrf)
+			return
+		}
+		hubRP.ServeHTTP(w, r)
+	}
+	mux.HandleFunc("/hub", serveHubRoute)
+	mux.HandleFunc("/hub/", serveHubRoute)
+	mux.HandleFunc("/connect-websocket", serveHubRoute)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/exa.") || strings.HasPrefix(r.URL.Path, "/connect-websocket") || strings.HasPrefix(r.URL.Path, "/hub") {
-			hubRP.ServeHTTP(w, r)
+			serveHubRoute(w, r)
 			return
 		}
 		if r.URL.Path == "/" {

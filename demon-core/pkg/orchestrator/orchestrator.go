@@ -116,6 +116,7 @@ type Manager struct {
 	lastBossCheckAt     time.Time
 	lastBossWakeAt      time.Time
 	lastSubagentEventAt time.Time
+	liveSteps           map[string]string
 	nowFn               func() time.Time
 }
 
@@ -137,6 +138,7 @@ func NewManager(homeDir, workspaceDir string, hubMgr *hub.HubManager, sa *selfaw
 		CustomBins:   customBins,
 		Disabled:     disabled,
 		tasks:        map[string]*TaskRecord{},
+		liveSteps:    map[string]string{},
 		nowFn:        time.Now,
 	}
 	m.bossCfg = m.loadBossLocked()
@@ -717,6 +719,18 @@ func (m *Manager) composePrompt(rec *TaskRecord, agent, role string, boss BossCo
 		if boss.AutonomousMission != "" {
 			hdr.WriteString("[Standing 24/7 Mission: " + boss.AutonomousMission + "]\n")
 		}
+	} else if opts.ProfileID != "" {
+		canDelegate := len(opts.AllowedTools) == 0
+		for _, t := range opts.AllowedTools {
+			lt := strings.ToLower(strings.TrimSpace(t))
+			if lt == "shell" || lt == "subagent" || lt == "agent" {
+				canDelegate = true
+				break
+			}
+		}
+		if canDelegate {
+			hdr.WriteString(fmt.Sprintf("[SUBAGENT TEAM CAPABILITY: You can create child specialist subagents under yourself using `$DEMON_BIN --ctl agent-create --parent %s <name> <provider> <model> \"<mind_md>\"` and run them via `$DEMON_BIN --ctl agent-run <child-id> \"<prompt>\"`.]\n", opts.ProfileID))
+		}
 	}
 	hdr.WriteString("\n")
 	hdr.WriteString(opts.Prompt)
@@ -826,7 +840,11 @@ func (m *Manager) runAttempt(ctx context.Context, rec *TaskRecord, agent, role, 
 	}
 	pw.Close()
 
+	if opts.ProfileID != "" {
+		m.SetProfileLiveStep(opts.ProfileID, "Running "+agent+"...")
+	}
 	var attemptBuf bytes.Buffer
+	var lastStepAt time.Time
 	tmp := make([]byte, 4096)
 	for {
 		n, rerr := pr.Read(tmp)
@@ -835,6 +853,12 @@ func (m *Manager) runAttempt(ctx context.Context, rec *TaskRecord, agent, role, 
 			rec.appendOutput(chunk)
 			if attemptBuf.Len() < 64*1024 {
 				attemptBuf.WriteString(chunk)
+			}
+			if opts.ProfileID != "" && time.Since(lastStepAt) >= 1200*time.Millisecond {
+				if step := extractLiveStepLine(chunk); step != "" {
+					m.SetProfileLiveStep(opts.ProfileID, step)
+					lastStepAt = time.Now()
+				}
 			}
 			if m.Logs != nil {
 				m.Logs.EmitChunk("agent:"+agent, rec.ID, chunk)
@@ -915,6 +939,9 @@ func (m *Manager) finishTask(rec *TaskRecord, status string, code int) {
 			Status:  status,
 		})
 		m.profileMu.Lock()
+		if m.liveSteps != nil {
+			delete(m.liveSteps, profileID)
+		}
 		list, _ := m.loadProfilesLocked()
 		for i := range list {
 			if list[i].ID == profileID {
@@ -923,6 +950,7 @@ func (m *Manager) finishTask(rec *TaskRecord, status string, code int) {
 				} else {
 					list[i].Status = status
 				}
+				list[i].LiveStep = ""
 				list[i].LastSummary = summary
 				list[i].UpdatedAt = fin.Format(time.RFC3339)
 				break
@@ -931,6 +959,21 @@ func (m *Manager) finishTask(rec *TaskRecord, status string, code int) {
 		_ = m.saveProfilesLocked(list)
 		m.profileMu.Unlock()
 	}
+}
+
+func extractLiveStepLine(chunk string) string {
+	lines := strings.Split(chunk, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		s := strings.TrimSpace(lines[i])
+		if s == "" || strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[Tool:") && len(s) < 12 {
+			continue
+		}
+		if len(s) > 84 {
+			s = s[:84] + "..."
+		}
+		return s
+	}
+	return ""
 }
 
 func extractThoughtAndContent(raw string) (string, string) {

@@ -641,6 +641,70 @@ func (p *WebProxy) serveSocket(w http.ResponseWriter, r *http.Request, hubHost, 
 	<-done
 }
 
+// ProxyWebSocket relays a Connect/WebSocket upgrade (e.g. /connect-websocket) to the local AGY Hub,
+// normalizing HTTP upgrade headers and rewriting JSON start-frame CSRF tokens.
+func ProxyWebSocket(w http.ResponseWriter, r *http.Request, hubHost, header, csrf string) {
+	path := r.URL.Path
+	if strings.HasPrefix(path, "/hub/") {
+		path = strings.TrimPrefix(path, "/hub")
+	} else if path == "/hub" {
+		path = "/"
+	}
+	if header == "" {
+		header = security.DefaultHeader
+	}
+	h := r.Header.Clone()
+	for _, k := range []string{"Upgrade", "Connection", "Sec-Websocket-Key", "Sec-Websocket-Version",
+		"Sec-Websocket-Extensions", "Sec-Websocket-Protocol", "Host", "Content-Length",
+		"X-Demon-Token", "Authorization"} {
+		h.Del(k)
+	}
+	hubRequestHeaders(h, hubHost, header, csrf)
+	u := url.URL{Scheme: "ws", Host: hubHost, Path: path, RawQuery: r.URL.RawQuery}
+	dialer := websocket.Dialer{
+		HandshakeTimeout: 15 * time.Second,
+		Subprotocols:     websocket.Subprotocols(r),
+		ReadBufferSize:   32 << 10,
+		WriteBufferSize:  32 << 10,
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	hubConn, resp, err := dialer.DialContext(ctx, u.String(), h)
+	cancel()
+	if err != nil {
+		code := http.StatusBadGateway
+		if resp != nil {
+			code = resp.StatusCode
+		}
+		log.Printf("[AGY WS Proxy] WebSocket %s: %v", path, err)
+		http.Error(w, "AGY Hub WebSocket unavailable: "+err.Error(), code)
+		return
+	}
+	var respHeader http.Header
+	if sp := hubConn.Subprotocol(); sp != "" {
+		respHeader = http.Header{"Sec-Websocket-Protocol": {sp}}
+	}
+	client, err := webUpgrader.Upgrade(w, r, respHeader)
+	if err != nil {
+		_ = hubConn.Close()
+		return
+	}
+	defer func() {
+		_ = client.Close()
+		_ = hubConn.Close()
+	}()
+
+	done := make(chan struct{}, 2)
+	go func() {
+		relaySocket(hubConn, client, func(b []byte) []byte { return renameFrameCsrf(b, header, csrf) })
+		done <- struct{}{}
+	}()
+	go func() {
+		relaySocket(client, hubConn, nil)
+		done <- struct{}{}
+	}()
+	<-done
+}
+
 // relaySocket copies messages from src to dst until one side closes, passing the close code on.
 func relaySocket(dst, src *websocket.Conn, rewrite func([]byte) []byte) {
 	for {

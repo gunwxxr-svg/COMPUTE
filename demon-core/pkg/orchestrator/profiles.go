@@ -25,6 +25,7 @@ type AgentProfile struct {
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`
 	Role             string   `json:"role"`
+	ParentID         string   `json:"parent_id,omitempty"` // empty or deamon-boss => direct subagent; <subagent-id> => nested under that team lead/subagent
 	TeamID           string   `json:"team_id,omitempty"`
 	IsTopBoss        bool     `json:"is_top_boss"`
 	Provider         string   `json:"provider"` // opencode | gemini | agy | codex | dsh | claude | custom | shell
@@ -41,6 +42,7 @@ type AgentProfile struct {
 	CheckIntervalSec int      `json:"check_interval_sec,omitempty"`
 	CreatedBy        string   `json:"created_by,omitempty"` // user | boss | system
 	Status           string   `json:"status,omitempty"`     // idle | working | error | paused
+	LiveStep         string   `json:"live_step,omitempty"`  // current live command or running phase
 	LastTaskID       string   `json:"last_task_id,omitempty"`
 	LastSummary      string   `json:"last_summary,omitempty"`
 	UpdatedAt        string   `json:"updated_at"`
@@ -204,6 +206,12 @@ func (m *Manager) loadProfilesLocked() ([]AgentProfile, error) {
 		if list[i].IsTopBoss || list[i].ID == "deamon-boss" {
 			hasBoss = true
 			list[i].IsTopBoss = true
+			list[i].ParentID = ""
+		}
+		if m.liveSteps != nil && list[i].Status == "working" {
+			if ls := strings.TrimSpace(m.liveSteps[list[i].ID]); ls != "" {
+				list[i].LiveStep = ls
+			}
 		}
 		if md, err := os.ReadFile(m.mindFile(list[i].ID)); err == nil {
 			list[i].MindMarkdown = string(md)
@@ -238,6 +246,7 @@ func (m *Manager) saveProfilesLocked(list []AgentProfile) error {
 			_ = os.WriteFile(m.mindFile(p.ID), []byte(strings.TrimSpace(p.MindMarkdown)+"\n"), 0o600)
 		}
 		p.MindMarkdown = "" // canonical mind lives on ~/.demon/minds/<id>.md
+		p.LiveStep = ""     // transient live step lives in memory only
 		cleaned[i] = p
 	}
 	raw, err := json.MarshalIndent(cleaned, "", "  ")
@@ -327,6 +336,13 @@ func (m *Manager) UpsertProfile(in AgentProfile) (AgentProfile, error) {
 	} else {
 		in.ID = sanitizeProfileID(in.ID)
 	}
+	in.ParentID = strings.TrimSpace(in.ParentID)
+	if in.ParentID != "" {
+		in.ParentID = sanitizeProfileID(in.ParentID)
+	}
+	if in.IsTopBoss || in.ID == "deamon-boss" || in.ParentID == in.ID || in.ParentID == "deamon-boss" {
+		in.ParentID = ""
+	}
 	idx := -1
 	for i := range list {
 		if list[i].ID == in.ID {
@@ -337,6 +353,7 @@ func (m *Manager) UpsertProfile(in AgentProfile) (AgentProfile, error) {
 	if idx >= 0 {
 		if in.ID == "deamon-boss" {
 			in.IsTopBoss = true
+			in.ParentID = ""
 		}
 		if strings.TrimSpace(in.MindMarkdown) == "" {
 			in.MindMarkdown = list[idx].MindMarkdown
@@ -387,11 +404,13 @@ func (m *Manager) DeleteProfile(id string) error {
 	}
 	out := make([]AgentProfile, 0, len(list))
 	found := false
+	deletedParentID := ""
 	for _, p := range list {
 		if p.ID == id {
 			if p.IsTopBoss {
 				return fmt.Errorf("cannot delete Top Boss agent profile")
 			}
+			deletedParentID = p.ParentID
 			found = true
 			continue
 		}
@@ -399,6 +418,14 @@ func (m *Manager) DeleteProfile(id string) error {
 	}
 	if !found {
 		return fmt.Errorf("agent profile %q not found", id)
+	}
+	for i := range out {
+		if out[i].ParentID == id {
+			out[i].ParentID = deletedParentID
+		}
+	}
+	if m.liveSteps != nil {
+		delete(m.liveSteps, id)
 	}
 	if err := m.saveProfilesLocked(out); err != nil {
 		return err
@@ -445,13 +472,75 @@ func (m *Manager) loadThreadLocked(agentID string) []ThreadMessage {
 	return list
 }
 
-// GetThread returns persisted Boss<->Subagent / User<->Boss conversation history.
+// SetProfileLiveStep stores a transient live status/command step for an active agent profile.
+func (m *Manager) SetProfileLiveStep(agentID, step string) {
+	id := sanitizeProfileID(agentID)
+	if id == "" {
+		return
+	}
+	m.profileMu.Lock()
+	if m.liveSteps == nil {
+		m.liveSteps = map[string]string{}
+	}
+	if strings.TrimSpace(step) == "" {
+		delete(m.liveSteps, id)
+	} else {
+		m.liveSteps[id] = strings.TrimSpace(step)
+	}
+	m.profileMu.Unlock()
+}
+
+// GetThread returns persisted Boss<->Subagent / User<->Boss conversation history,
+// appending a live streaming message when the agent currently has an active task running.
 func (m *Manager) GetThread(agentID string) []ThreadMessage {
 	m.profileMu.Lock()
-	defer m.profileMu.Unlock()
 	list := m.loadThreadLocked(agentID)
+	var activeTaskID, activeModel, activeStep string
+	plist, _ := m.loadProfilesLocked()
+	for _, p := range plist {
+		if strings.EqualFold(p.ID, agentID) || strings.EqualFold(p.Name, agentID) {
+			if p.Status == "working" && p.LastTaskID != "" {
+				activeTaskID = p.LastTaskID
+				activeModel = p.Model
+				activeStep = p.LiveStep
+			}
+			break
+		}
+	}
+	m.profileMu.Unlock()
+
 	if list == nil {
-		return []ThreadMessage{}
+		list = []ThreadMessage{}
+	}
+	if activeTaskID != "" {
+		m.mu.Lock()
+		rec := m.tasks[activeTaskID]
+		m.mu.Unlock()
+		if rec != nil {
+			rec.mu.Lock()
+			st, liveOut := rec.Status, rec.Output
+			rec.mu.Unlock()
+			if st == "running" || st == "queued" {
+				thought, cleanOut := extractThoughtAndContent(liveOut)
+				if cleanOut == "" && thought == "" {
+					if activeStep != "" {
+						cleanOut = "Working — " + activeStep
+					} else {
+						cleanOut = "Working..."
+					}
+				}
+				list = append(list, ThreadMessage{
+					ID:        "live-" + activeTaskID,
+					From:      "agent",
+					Model:     activeModel,
+					TaskID:    activeTaskID,
+					Content:   cleanOut,
+					Thought:   thought,
+					Status:    "running",
+					CreatedAt: m.nowFn().UTC().Format(time.RFC3339),
+				})
+			}
+		}
 	}
 	return list
 }
@@ -500,10 +589,15 @@ func (m *Manager) RunAgentProfile(id, prompt, from, repoOverride string) (*TaskR
 	}
 
 	m.profileMu.Lock()
+	if m.liveSteps == nil {
+		m.liveSteps = map[string]string{}
+	}
+	m.liveSteps[prof.ID] = "Starting " + prof.Provider + "..."
 	list, _ := m.loadProfilesLocked()
 	for i := range list {
 		if list[i].ID == prof.ID {
 			list[i].Status = "working"
+			list[i].LiveStep = m.liveSteps[prof.ID]
 			list[i].LastTaskID = rec.ID
 			list[i].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 			break
