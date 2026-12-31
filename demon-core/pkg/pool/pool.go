@@ -448,25 +448,82 @@ func (m *Manager) Upsert(a Account, apiKey, envKeyName string) (PublicAccount, e
 	if err := m.saveLocked(list); err != nil {
 		return PublicAccount{}, err
 	}
+	if a.Provider == "agy" && len(a.TokenJSON) > 0 {
+		m.syncAGYDiskFilesLocked(a)
+	}
 	if m.Logs != nil {
 		m.Logs.Emit("INFO", "pool", "", fmt.Sprintf("Saved pooled account %s (%s)", a.ID, a.Provider))
 	}
 	return toPublic(a, m.nowFn().Unix()), nil
 }
 
+func (m *Manager) syncAGYDiskFilesLocked(a Account) {
+	gemDir := filepath.Join(m.HomeDir, ".gemini")
+	accDir := filepath.Join(gemDir, "demon-accounts")
+	if err := os.MkdirAll(accDir, 0o700); err != nil {
+		return
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(a.TokenJSON, &parsed); err != nil || parsed == nil {
+		return
+	}
+	email := strings.TrimSpace(a.Email)
+	if email == "" {
+		if e, ok := parsed["id_token_email"].(string); ok {
+			email = strings.TrimSpace(e)
+		}
+	}
+	livePath := filepath.Join(gemDir, "jetski-standalone-oauth-token")
+	if _, err := os.Stat(livePath); os.IsNotExist(err) {
+		_ = os.WriteFile(livePath, a.TokenJSON, 0o600)
+	}
+	if email != "" {
+		safeName := strings.Map(func(r rune) rune {
+			switch {
+			case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '@' || r == '.' || r == '_' || r == '-':
+				return r
+			case r >= 'A' && r <= 'Z':
+				return r + ('a' - 'A')
+			default:
+				return '_'
+			}
+		}, email)
+		savedPath := filepath.Join(accDir, safeName+".json")
+		if _, err := os.Stat(savedPath); os.IsNotExist(err) {
+			nowMs := m.nowFn().UnixMilli()
+			wrapper := map[string]any{
+				"name":    email,
+				"email":   email,
+				"savedAt": nowMs,
+				"usedAt":  nowMs,
+				"token":   parsed,
+			}
+			if raw, err := json.MarshalIndent(wrapper, "", "  "); err == nil {
+				_ = os.WriteFile(savedPath, raw, 0o600)
+			}
+		}
+	}
+}
+
 func inferEnvVarName(provider, key string) string {
 	switch provider {
-	case "claude":
+	case "claude", "anthropic":
 		return "ANTHROPIC_API_KEY"
 	case "gemini":
 		return "GEMINI_API_KEY"
-	case "codex":
+	case "codex", "openai":
 		return "OPENAI_API_KEY"
-	case "dsh":
+	case "dsh", "deepseek":
 		return "DEEPSEEK_API_KEY"
+	case "openrouter":
+		return "OPENROUTER_API_KEY"
+	case "groq":
+		return "GROQ_API_KEY"
+	case "xai":
+		return "XAI_API_KEY"
 	case "github":
 		return "GH_TOKEN"
-	case "opencode":
+	case "opencode", "custom":
 		switch {
 		case strings.HasPrefix(key, "sk-ant-"):
 			return "ANTHROPIC_API_KEY"
@@ -479,7 +536,10 @@ func inferEnvVarName(provider, key string) string {
 		case strings.HasPrefix(key, "xai-"):
 			return "XAI_API_KEY"
 		default:
-			return "OPENAI_API_KEY"
+			if provider == "opencode" {
+				return "OPENAI_API_KEY"
+			}
+			return "API_KEY"
 		}
 	default:
 		return "API_KEY"

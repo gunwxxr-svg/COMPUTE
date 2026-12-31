@@ -996,6 +996,11 @@ func (m *Manager) ServeQuotas(w http.ResponseWriter, r *http.Request) {
 	catalog := []provMeta{
 		{"opencode", "OpenCode", "cli+api", opencodeModels, "Free & custom models via OpenCode CLI"},
 		{"gemini", "Google Gemini API", "api", []string{"gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-1.5-pro"}, "Add multiple Gemini API keys to rotate quota"},
+		{"openrouter", "OpenRouter API", "api", []string{"deepseek/deepseek-chat-v3-0324:free", "google/gemini-2.5-flash", "anthropic/claude-sonnet-4"}, "OpenRouter zero-RAM direct HTTP API"},
+		{"groq", "Groq API", "api", []string{"llama-3.3-70b-versatile", "qwen-qwq-32b", "deepseek-r1-distill-llama-70b"}, "Groq ultra-fast direct HTTP API"},
+		{"openai", "OpenAI API", "api", []string{"gpt-4o-mini", "gpt-4o", "o4-mini"}, "Direct OpenAI HTTP API"},
+		{"deepseek", "DeepSeek API", "api", []string{"deepseek-chat", "deepseek-reasoner"}, "Direct DeepSeek HTTP API"},
+		{"anthropic", "Anthropic API", "api", []string{"claude-sonnet-4-5", "claude-3-5-haiku-latest"}, "Direct Anthropic Messages API"},
 		{"agy", "Antigravity (AGY)", "oauth", agyModels, "Live per-model quotas via AGY Hub"},
 		{"codex", "Codex (OpenAI)", "oauth+api", []string{"gpt-5.3-codex", "gpt-5.2-codex", "o4-mini"}, "ChatGPT Security device-code toggle OR OpenAI API key"},
 		{"dsh", "DeepSeek Harness / API", "cli+api", []string{"deepseek-chat", "deepseek-reasoner"}, "Node v24 auto-managed + DeepSeek API fallback"},
@@ -1030,7 +1035,7 @@ func (m *Manager) ServeQuotas(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		installed := agentReadiness[pm.id] || pm.id == "gemini" || pm.id == "custom" || ready > 0
+		installed := agentReadiness[pm.id] || isAPIAgent(pm.id) || ready > 0
 		pct := 0.0
 		if pm.id == "shell" {
 			pct = 100
@@ -1129,7 +1134,7 @@ func buildProviderModelQuotas(
 ) []ModelQuotaItem {
 	now := time.Now().UTC()
 	out := make([]ModelQuotaItem, 0, len(models)+len(accs))
-	if len(accs) > 0 && (provider == "gemini" || provider == "custom") {
+	if len(accs) > 0 && (provider == "gemini" || provider == "custom" || isAPIAgent(provider)) {
 		seen := map[string]bool{}
 		for _, a := range accs {
 			mName := a.Model
@@ -1298,27 +1303,61 @@ func (m *Manager) detectOpenCodeModels() []string {
 		"opencode/hy4-flash-free",
 		"opencode/iceman-free",
 	}
+	m.ocModelsMu.Lock()
+	if len(m.ocModelsCache) > 0 && time.Since(m.ocModelsAt) < 30*time.Minute {
+		cp := append([]string(nil), m.ocModelsCache...)
+		m.ocModelsMu.Unlock()
+		return cp
+	}
+	cached := append([]string(nil), m.ocModelsCache...)
+	stale := time.Since(m.ocModelsAt) >= 30*time.Minute
+	m.ocModelsMu.Unlock()
+
 	bin, ok := m.resolveBin("opencode")
 	if !ok {
 		return defaults
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "models").Output()
-	if err != nil {
-		return defaults
+	// Never block HTTP status/quota handlers on a cold 250MB CLI spawn when cached/default models exist;
+	// refresh asynchronously if idle (activeHeavy == 0) so responses return in <10ms.
+	m.ocModelsMu.Lock()
+	m.ocModelsAt = time.Now()
+	if len(m.ocModelsCache) == 0 {
+		m.ocModelsCache = append([]string(nil), defaults...)
 	}
-	var models []string
-	seen := map[string]bool{}
-	for _, line := range bytes.Split(out, []byte{'\n'}) {
-		s := strings.TrimSpace(string(line))
-		if s != "" && strings.Contains(s, "/") && !seen[s] {
-			seen[s] = true
-			models = append(models, s)
-		}
+	m.ocModelsMu.Unlock()
+	if stale {
+		go func(opBin string) {
+			m.activeMu.Lock()
+			busy := m.activeHeavy > 0
+			m.activeMu.Unlock()
+			if busy {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, opBin, "models").Output()
+			if err != nil {
+				return
+			}
+			var models []string
+			seen := map[string]bool{}
+			for _, line := range bytes.Split(out, []byte{'\n'}) {
+				s := strings.TrimSpace(string(line))
+				if s != "" && strings.Contains(s, "/") && !seen[s] {
+					seen[s] = true
+					models = append(models, s)
+				}
+			}
+			if len(models) > 0 {
+				m.ocModelsMu.Lock()
+				m.ocModelsCache = models
+				m.ocModelsAt = time.Now()
+				m.ocModelsMu.Unlock()
+			}
+		}(bin)
 	}
-	if len(models) == 0 {
-		return defaults
+	if len(cached) > 0 {
+		return cached
 	}
-	return models
+	return defaults
 }

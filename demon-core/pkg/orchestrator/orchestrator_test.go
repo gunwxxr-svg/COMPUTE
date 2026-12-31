@@ -242,3 +242,55 @@ func TestWorkerRoutingAndCodexFlags(t *testing.T) {
 	}
 }
 
+func TestAPIAgentProvidersAndBossBackoff(t *testing.T) {
+	home := t.TempDir()
+	pm := pool.NewManager(home, nil)
+	if _, err := pm.Upsert(pool.Account{
+		Provider: "openrouter",
+		Kind:     "api_key",
+		Label:    "My Free OpenRouter",
+		Model:    "deepseek/deepseek-chat-v3-0324:free",
+	}, "sk-or-v1-test123", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pm.Upsert(pool.Account{
+		Provider: "groq",
+		Kind:     "api_key",
+		Label:    "Fast Groq Key",
+		Model:    "llama-3.3-70b-versatile",
+	}, "gsk_test123", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(home, home, nil, nil, nil, nil)
+	m.Pool = pm
+
+	for _, prov := range []string{"gemini", "custom", "openrouter", "groq", "openai", "anthropic", "deepseek", "xai"} {
+		if !isAPIAgent(prov) {
+			t.Fatalf("expected isAPIAgent(%q) == true", prov)
+		}
+	}
+	if isAPIAgent("agy") || isAPIAgent("shell") {
+		t.Fatalf("agy and shell should not be marked pure API agents")
+	}
+
+	acc, err := pm.PickNext("openrouter", "", nil)
+	if err != nil || acc == nil {
+		t.Fatalf("expected openrouter pooled account, got %+v err=%v", acc, err)
+	}
+	if !shouldUseAPIRunner("opencode", acc, TaskOptions{}) {
+		t.Fatalf("expected pooled api_key account to bypass CLI spawn")
+	}
+
+	bossRec := &TaskRecord{ID: "task-bossfail", Agent: "gemini", Role: "boss", started: m.nowFn().UTC()}
+	m.finishTask(bossRec, "error", 1)
+	if m.bossConsecFails.Load() != 1 || m.bossNextWakeUnix.Load() == 0 {
+		t.Fatalf("expected Boss backoff after error, fails=%d wake=%d", m.bossConsecFails.Load(), m.bossNextWakeUnix.Load())
+	}
+	m.finishTask(&TaskRecord{ID: "task-bossok", Agent: "gemini", Role: "boss", started: m.nowFn().UTC()}, "done", 0)
+	if m.bossConsecFails.Load() != 0 || m.bossNextWakeUnix.Load() != 0 {
+		t.Fatalf("expected Boss backoff reset after done, fails=%d wake=%d", m.bossConsecFails.Load(), m.bossNextWakeUnix.Load())
+	}
+}
+
+

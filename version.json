@@ -1,11 +1,12 @@
 {
-  "version_code": 10006,
-  "version_name": "1.0.0-deamon.7",
+  "version_code": 10008,
+  "version_name": "1.0.0-deamon.8",
   "channel": "stable",
   "release_notes": [
-    "DEAMON v1.0.0-deamon.7 by X",
-    "Permanent WebSocket 25s ping keepalive across /ws & /connect-websocket so Cloudflare Quick Tunnels stop dropping idle sessions",
-    "Proactive 24/7 Self-Improving Boss loop ([ASK X] questions + autonomous audits even when idle)",
-    "Dedicated VM + Google Drive Project folder API (/api/demon/projects & /api/demon/proactive)"
+    "DEAMON v1.0.0-deamon.8 by X",
+    "Zero-RAM direct HTTP API engine expanded across Gemini, OpenRouter, Groq, DeepSeek, OpenAI, Anthropic, xAI, and Custom URLs with multi-key rotation and tool loops",
+    "Fixed 7.6s /api/demon/quotas stall via 30-min OpenCode model cache + capped heavy CLI concurrency to 1 on <=2GB VMs",
+    "Upgraded AGY Hub probe to verify live HTTP responsiveness with wedged-hub auto-restart and raised OAuth login RPC timeout to 15s",
+    "Unified AGY tokens (~/.gemini/demon-accounts <-> account_pool.json) and added exponential Boss failure backoff + demon.service swap headroom"
   ]
 }

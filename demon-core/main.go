@@ -697,6 +697,10 @@ func run(options devicelink.Options, args []string) int {
 	orchMgr.Logs = logHub
 	orchMgr.Port = cfg.Port
 	orchMgr.SecToken = secToken
+	orchMgr.OpenCodeMgr = openCodeMgr
+	h.OnAgyAccountsChanged = func() {
+		_, _ = poolMgr.ImportExistingAGY()
+	}
 
 	selfAwareMgr.ExtraContext = func() string {
 		boss := orchMgr.GetBossConfig()

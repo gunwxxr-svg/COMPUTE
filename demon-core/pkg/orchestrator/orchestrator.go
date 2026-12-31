@@ -13,12 +13,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"demon-agent/pkg/hub"
 	"demon-agent/pkg/logs"
+	"demon-agent/pkg/opencode"
 	"demon-agent/pkg/pool"
 	"demon-agent/pkg/selfaware"
 
@@ -94,6 +97,7 @@ type Manager struct {
 	HomeDir      string
 	WorkspaceDir string
 	HubManager   *hub.HubManager
+	OpenCodeMgr  *opencode.Manager
 	SelfAware    *selfaware.Manager
 	Pool         *pool.Manager
 	Logs         *logs.Hub
@@ -116,6 +120,11 @@ type Manager struct {
 	lastBossCheckAt     time.Time
 	lastBossWakeAt      time.Time
 	lastSubagentEventAt time.Time
+	bossConsecFails     atomic.Int32
+	bossNextWakeUnix    atomic.Int64
+	ocModelsMu          sync.Mutex
+	ocModelsCache       []string
+	ocModelsAt          time.Time
 	liveSteps           map[string]string
 	nowFn               func() time.Time
 }
@@ -369,14 +378,14 @@ func (m *Manager) pickMainAgent(boss BossConfig) string {
 	if len(boss.FailoverChain) > 0 {
 		return m.pickPreferredAgent(boss.FailoverChain)
 	}
-	return m.pickPreferredAgent([]string{"opencode", "gemini", "agy", "codex", "dsh"})
+	return m.pickPreferredAgent([]string{"gemini", "openrouter", "groq", "deepseek", "custom", "openai", "anthropic", "opencode", "agy", "codex", "dsh"})
 }
 
 func (m *Manager) pickWorkerAgent(boss BossConfig) string {
 	if boss.WorkerAgent != "" && boss.WorkerAgent != "auto" && boss.WorkerAgent != "small" && boss.WorkerAgent != "worker" {
 		return boss.WorkerAgent
 	}
-	return m.pickPreferredAgent([]string{"opencode", "gemini", "codex", "dsh", "agy"})
+	return m.pickPreferredAgent([]string{"gemini", "openrouter", "groq", "deepseek", "custom", "opencode", "codex", "dsh", "agy"})
 }
 
 // StartTask preserves simple compatibility signature while routing through Boss/Pool failover.
@@ -453,8 +462,14 @@ func (m *Manager) StartTaskWithOpts(opts TaskOptions) (*TaskRecord, error) {
 		cancel:       cancel,
 	}
 
-	// Validate binary exists up-front so missing CLIs fail fast before queuing (API agents bypass CLI check).
-	if !isAPIAgent(resolvedAgent) {
+	// Validate binary exists up-front so missing CLIs fail fast before queuing (API agents/keys bypass CLI check).
+	hasPoolAPI := false
+	if m.Pool != nil && !shouldUseAPIRunner(resolvedAgent, nil, opts) {
+		if acc, _ := m.Pool.PickNext(resolvedAgent, strings.TrimSpace(opts.AccountID), nil); acc != nil && shouldUseAPIRunner(resolvedAgent, acc, opts) {
+			hasPoolAPI = true
+		}
+	}
+	if !shouldUseAPIRunner(resolvedAgent, nil, opts) && !hasPoolAPI {
 		if _, err := m.buildCommand(resolvedAgent, prompt, prompt, workDir, effectiveModel); err != nil {
 			cancel()
 			return nil, err
@@ -482,6 +497,25 @@ func (m *Manager) StartTaskWithOpts(opts TaskOptions) (*TaskRecord, error) {
 	return rec.snapshot(), nil
 }
 
+func readSystemMemMB() int {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "MemTotal:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				if kb, err := strconv.Atoi(fields[1]); err == nil && kb > 0 {
+					return kb / 1024
+				}
+			}
+			break
+		}
+	}
+	return 0
+}
+
 func (m *Manager) acquireSlot(ctx context.Context, heavy bool) (func(), bool) {
 	if !heavy {
 		return func() {}, true
@@ -490,6 +524,10 @@ func (m *Manager) acquireSlot(ctx context.Context, heavy bool) (func(), bool) {
 		maxP := m.GetBossConfig().MaxParallel
 		if maxP <= 0 {
 			maxP = 3
+		}
+		// Never run concurrent heavy CLIs (~250MB+ each) on <=2GB micro VMs to avoid cgroup OOM kills.
+		if memMB := readSystemMemMB(); memMB > 0 && memMB <= 2048 && maxP > 1 {
+			maxP = 1
 		}
 		m.activeMu.Lock()
 		if m.activeHeavy < maxP {
@@ -527,6 +565,11 @@ func (m *Manager) nextChainAgent(cur string, triedAgents map[string]bool, chain 
 			}
 			continue
 		}
+		if m.Pool != nil {
+			if acc, _ := m.Pool.PickNext(cand, "", nil); acc != nil && shouldUseAPIRunner(cand, acc, TaskOptions{}) {
+				return cand
+			}
+		}
 		if _, ok := m.resolveBin(cand); ok {
 			return cand
 		}
@@ -536,7 +579,14 @@ func (m *Manager) nextChainAgent(cur string, triedAgents map[string]bool, chain 
 
 func (m *Manager) executeTask(ctx context.Context, rec *TaskRecord, agent, role string, boss BossConfig, opts TaskOptions) {
 	defer rec.cancel()
-	release, acquired := m.acquireSlot(ctx, agent != "shell" && !isAPIAgent(agent))
+	curAgent := agent
+	triedAccounts := map[string]bool{}
+	triedAgents := map[string]bool{curAgent: true}
+	var prePicked *pool.Account
+	if m.Pool != nil && curAgent != "shell" {
+		prePicked, _ = m.Pool.PickNext(curAgent, strings.TrimSpace(opts.AccountID), triedAccounts)
+	}
+	release, acquired := m.acquireSlot(ctx, curAgent != "shell" && !shouldUseAPIRunner(curAgent, prePicked, opts))
 	if !acquired {
 		m.finishTask(rec, "aborted", -1)
 		return
@@ -550,14 +600,6 @@ func (m *Manager) executeTask(ctx context.Context, rec *TaskRecord, agent, role 
 	}
 	rec.Status = "running"
 	rec.mu.Unlock()
-
-	curAgent := agent
-	triedAccounts := map[string]bool{}
-	triedAgents := map[string]bool{curAgent: true}
-	var prePicked *pool.Account
-	if m.Pool != nil && curAgent != "shell" {
-		prePicked, _ = m.Pool.PickNext(curAgent, strings.TrimSpace(opts.AccountID), triedAccounts)
-	}
 
 	maxAttempts := 1
 	if boss.AutoFailover && !opts.NoFailover && boss.MaxFailovers > 0 {
@@ -810,7 +852,7 @@ func (m *Manager) buildControlEnv(rec *TaskRecord, role string, acc *pool.Accoun
 
 func (m *Manager) runAttempt(ctx context.Context, rec *TaskRecord, agent, role, fullPrompt, rawPrompt, workDir string, acc *pool.Account, model string, opts TaskOptions) (int, string, error) {
 	execEnv := m.buildControlEnv(rec, role, acc, opts)
-	if isAPIAgent(agent) {
+	if shouldUseAPIRunner(agent, acc, opts) {
 		return m.runAPIAttempt(ctx, rec, agent, opts.MindMarkdown, fullPrompt, execEnv, acc, model)
 	}
 	cmd, err := m.buildCommand(agent, fullPrompt, rawPrompt, workDir, model)
@@ -897,6 +939,26 @@ func (m *Manager) finishTask(rec *TaskRecord, status string, code int) {
 	rec.ExitCode = &c
 	rec.FinishedAt = fin.Format(time.RFC3339)
 	rec.DurationMs = fin.Sub(rec.started).Milliseconds()
+	isBossTask := rec.Role == "boss" || strings.EqualFold(rec.ProfileID, "deamon-boss")
+	if isBossTask {
+		switch status {
+		case "done":
+			m.bossConsecFails.Store(0)
+			m.bossNextWakeUnix.Store(0)
+		case "error":
+			fails := m.bossConsecFails.Add(1)
+			var backoff time.Duration
+			switch {
+			case fails <= 1:
+				backoff = 3 * time.Minute
+			case fails == 2:
+				backoff = 10 * time.Minute
+			default:
+				backoff = 30 * time.Minute
+			}
+			m.bossNextWakeUnix.Store(fin.Add(backoff).Unix())
+		}
+	}
 	out := strings.TrimSpace(rec.Output)
 	agent := rec.Agent
 	role := rec.Role

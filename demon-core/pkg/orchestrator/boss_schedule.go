@@ -683,6 +683,10 @@ func (m *Manager) CheckBossLoopOnce() bool {
 
 	m.bossLoopMu.Lock()
 	proactiveCadence := 3 * time.Minute
+	if nextUnix := m.bossNextWakeUnix.Load(); nextUnix > 0 && now.Unix() < nextUnix && !subagentChanged {
+		m.bossLoopMu.Unlock()
+		return false
+	}
 	if mission != "" && !subagentChanged && !m.lastBossWakeAt.IsZero() && now.Sub(m.lastBossWakeAt) < proactiveCadence {
 		m.bossLoopMu.Unlock()
 		return false

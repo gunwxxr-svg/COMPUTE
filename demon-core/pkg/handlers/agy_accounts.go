@@ -499,6 +499,9 @@ func (h *Handler) AgyAccountsHandler(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound, "unknown action "+action)
 		return
 	}
+	if h.OnAgyAccountsChanged != nil {
+		go h.OnAgyAccountsChanged()
+	}
 	writeJSON(w, http.StatusOK, h.agyAccountsState())
 }
 
@@ -519,6 +522,9 @@ func (h *Handler) notifyAgyAccountIfChanged(last *string) {
 		return
 	}
 	*last = id
+	if id != "" && h.OnAgyAccountsChanged != nil {
+		go h.OnAgyAccountsChanged()
+	}
 	if h.Hub != nil {
 		h.Hub.Broadcast(map[string]interface{}{
 			"type":     "agy_account_changed",

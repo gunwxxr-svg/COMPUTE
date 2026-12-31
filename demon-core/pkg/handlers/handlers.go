@@ -49,7 +49,8 @@ type Broadcaster interface {
 
 type Handler struct {
 	Cfg        *config.Config
-	HubManager *hub.HubManager
+	HubManager           *hub.HubManager
+	OnAgyAccountsChanged func()
 	Hub             Broadcaster
 	OnShutdown      func()
 	OnResetWebProxy func()
@@ -2475,7 +2476,7 @@ func (h *Handler) StartLoginHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			req.Header.Set(hdr, csrf)
 		}
-		client := &http.Client{Timeout: 5 * time.Second}
+		client := &http.Client{Timeout: 15 * time.Second}
 		resp, postErr := client.Do(req)
 		if postErr != nil {
 			rpcErr = postErr.Error()
@@ -2486,7 +2487,7 @@ func (h *Handler) StartLoginHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Wait briefly (up to 2.5s) for the hub output watcher to capture the Google OAuth URL.
 	loginURL := ""
-	deadline := time.Now().Add(2500 * time.Millisecond)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		h.lastLoginURLMu.RLock()
 		loginURL = h.lastLoginURL

@@ -101,8 +101,12 @@ type HubManager struct {
 	crashCapture int
 	restartMu    sync.Mutex
 	mu           sync.Mutex
+	probeMu      sync.Mutex
 	// agyBinShadow mirrors AgyBinPath so the status endpoints never wait for mu
-	agyBinShadow atomic.Value
+	agyBinShadow    atomic.Value
+	lastHTTPReadyAt time.Time
+	httpHangCount   int
+	recovering      atomic.Bool
 }
 
 // FindAllAgyBinaries discovers all existing AGY binaries in candidate paths and PATH.
@@ -283,22 +287,72 @@ func NewHubManager(hubPort, workspaceDir, appDataDir, securityToken, agyBinPath 
 	return m
 }
 
-// isHubReady probes if port 1235 is active and accepting connections, logging probe details for debugging
+// isHubReady probes if port 1235 accepts both TCP connections and lightweight HTTP requests,
+// caching positive HTTP results briefly and auto-restarting a managed hub if TCP stays open while HTTP freezes.
 func (m *HubManager) isHubReady() bool {
 	if m.Disabled {
 		return false
 	}
+	m.probeMu.Lock()
+	if !m.lastHTTPReadyAt.IsZero() && time.Since(m.lastHTTPReadyAt) < 3*time.Second {
+		m.probeMu.Unlock()
+		return true
+	}
+	m.probeMu.Unlock()
+
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+m.HubPort, 400*time.Millisecond)
 	elapsed := time.Since(start)
 
 	if err != nil {
+		m.probeMu.Lock()
+		m.lastHTTPReadyAt = time.Time{}
+		m.httpHangCount = 0
+		m.probeMu.Unlock()
 		log.Printf("\033[90m[Hub Probe] 127.0.0.1:%s -> Not connected (%v in %v) | Assumed state: offline\033[0m", m.HubPort, err, elapsed)
 		return false
 	}
 	_ = conn.Close()
 
-	log.Printf("\033[32m[Hub Probe] 127.0.0.1:%s -> TCP Connected OK in %v | Assumed state: ONLINE\033[0m", m.HubPort, elapsed)
+	// TCP is open; verify the HTTP/gRPC server is actually responsive rather than wedged/swapping.
+	client := &http.Client{Timeout: 1500 * time.Millisecond}
+	resp, httpErr := client.Get("http://127.0.0.1:" + m.HubPort + "/")
+	if httpErr != nil || resp == nil {
+		m.mu.Lock()
+		ownAlive := m.ownHubAliveLocked()
+		startingGrace := m.status == HubStatusStarting && !m.startedAt.IsZero() && time.Since(m.startedAt) < 12*time.Second
+		headless := m.Headless
+		m.mu.Unlock()
+
+		var hangs int
+		m.probeMu.Lock()
+		m.lastHTTPReadyAt = time.Time{}
+		if !startingGrace {
+			m.httpHangCount++
+		}
+		hangs = m.httpHangCount
+		m.probeMu.Unlock()
+
+		log.Printf("\033[33m[Hub Probe] 127.0.0.1:%s -> TCP OK but HTTP hung (%v) | hangs=%d\033[0m", m.HubPort, httpErr, hangs)
+		if hangs >= 3 && ownAlive && !headless && m.recovering.CompareAndSwap(false, true) {
+			go func() {
+				defer m.recovering.Store(false)
+				log.Printf("\033[1;33m[Hub Recovery]\033[0m Port %s wedged (%d HTTP hangs); restarting agy --hub...", m.HubPort, hangs)
+				if recErr := m.RestartWith(nil); recErr != nil {
+					log.Printf("\033[31m[Hub Recovery]\033[0m Restart failed: %v", recErr)
+				}
+			}()
+		}
+		return false
+	}
+	_ = resp.Body.Close()
+
+	m.probeMu.Lock()
+	m.httpHangCount = 0
+	m.lastHTTPReadyAt = time.Now()
+	m.probeMu.Unlock()
+
+	log.Printf("\033[32m[Hub Probe] 127.0.0.1:%s -> HTTP Connected OK in %v | Assumed state: ONLINE\033[0m", m.HubPort, time.Since(start))
 	return true
 }
 
@@ -597,8 +651,13 @@ func (m *HubManager) IsPortActive() bool {
 // IsRunning reports whether the hub process is active.
 func (m *HubManager) IsRunning() bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.isRunning || (!m.Headless && m.isHubReady())
+	running := m.isRunning
+	headless := m.Headless
+	m.mu.Unlock()
+	if running {
+		return true
+	}
+	return !headless && m.isHubReady()
 }
 
 // Start launches agy --hub with interactive feedback, a spinner, and non-blocking update bypass.
