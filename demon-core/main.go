@@ -748,6 +748,9 @@ func run(options devicelink.Options, args []string) int {
 	mux.HandleFunc("/api/demon/tools", orchMgr.ServeTools)
 	mux.HandleFunc("/api/demon/tools/", orchMgr.ServeTools)
 	mux.HandleFunc("/api/demon/quotas", orchMgr.ServeQuotas)
+	mux.HandleFunc("/api/demon/projects", orchMgr.ServeProjects)
+	mux.HandleFunc("/api/demon/projects/", orchMgr.ServeProjects)
+	mux.HandleFunc("/api/demon/proactive", orchMgr.ServeProactive)
 	mux.HandleFunc("/api/demon/tasks", orchMgr.ServeTasks)
 	mux.HandleFunc("/api/demon/tasks/", orchMgr.ServeTasks)
 	mux.HandleFunc("/api/ws/ticket", func(w http.ResponseWriter, r *http.Request) {

@@ -693,6 +693,22 @@ func ProxyWebSocket(w http.ResponseWriter, r *http.Request, hubHost, header, csr
 		_ = hubConn.Close()
 	}()
 
+	stopPing := make(chan struct{})
+	defer close(stopPing)
+	go func() {
+		tk := time.NewTicker(25 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stopPing:
+				return
+			case <-tk.C:
+				_ = client.WriteControl(websocket.PingMessage, []byte("ka"), time.Now().Add(5*time.Second))
+				_ = hubConn.WriteControl(websocket.PingMessage, []byte("ka"), time.Now().Add(5*time.Second))
+			}
+		}
+	}()
+
 	done := make(chan struct{}, 2)
 	go func() {
 		relaySocket(hubConn, client, func(b []byte) []byte { return renameFrameCsrf(b, header, csrf) })

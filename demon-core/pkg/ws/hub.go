@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -39,6 +40,12 @@ func (c *ClientConn) SendJSON(v interface{}) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.ws.WriteJSON(v)
+}
+
+func (c *ClientConn) SendPing() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ws.WriteControl(websocket.PingMessage, []byte("keepalive"), time.Now().Add(5*time.Second))
 }
 
 type HubStatusProvider interface {
@@ -130,11 +137,28 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		_ = client.SendJSON(hubStatusMessage(st, port, csrf, errMsg, logs, client.wantsCSRF))
 	}
 
+	stopPing := make(chan struct{})
 	defer func() {
+		close(stopPing)
 		h.mu.Lock()
 		delete(h.clients, client)
 		h.mu.Unlock()
 		_ = rawConn.Close()
+	}()
+
+	go func() {
+		tk := time.NewTicker(25 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stopPing:
+				return
+			case <-tk.C:
+				if err := client.SendPing(); err != nil {
+					return
+				}
+			}
+		}
 	}()
 
 	for {

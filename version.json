@@ -1,11 +1,11 @@
 {
-  "version_code": 10005,
-  "version_name": "1.0.0-deamon.6",
+  "version_code": 10006,
+  "version_name": "1.0.0-deamon.7",
   "channel": "stable",
   "release_notes": [
-    "DEAMON v1.0.0-deamon.6 by X",
-    "Fixed /connect-websocket JSON start-frame CSRF rewriting via hub.ProxyWebSocket so AGY RPCs work remotely",
-    "Global /usr/local/bin/demon symlink created automatically during install & self-upgrade",
-    "Nested Subagent hierarchy (parent_id + Team Lead delegation via --parent) and live streaming command preview (live_step + live running thread)"
+    "DEAMON v1.0.0-deamon.7 by X",
+    "Permanent WebSocket 25s ping keepalive across /ws & /connect-websocket so Cloudflare Quick Tunnels stop dropping idle sessions",
+    "Proactive 24/7 Self-Improving Boss loop ([ASK X] questions + autonomous audits even when idle)",
+    "Dedicated VM + Google Drive Project folder API (/api/demon/projects & /api/demon/proactive)"
   ]
 }

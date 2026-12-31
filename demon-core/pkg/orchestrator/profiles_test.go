@@ -268,3 +268,36 @@ func TestNestedSubagentHierarchyAndLiveThread(t *testing.T) {
 	}
 }
 
+func TestCreateProjectAndProactiveEndpoint(t *testing.T) {
+	home := t.TempDir()
+	m := NewManager(home, home, nil, nil, nil, nil)
+
+	createReq := httptest.NewRequest(http.MethodPost, "/api/demon/projects/create", bytes.NewBufferString(`{"name":"YouTube Studio"}`))
+	createRW := httptest.NewRecorder()
+	m.ServeProjects(createRW, createReq)
+	if createRW.Code != http.StatusOK || !strings.Contains(createRW.Body.String(), `"success":true`) {
+		t.Fatalf("ServeProjects create failed: %s", createRW.Body.String())
+	}
+	expectedDir := filepath.Join(home, "projects", "YouTube-Studio")
+	if _, err := os.Stat(filepath.Join(expectedDir, "drive")); err != nil {
+		t.Fatalf("expected VM project + drive dir %s: %v", expectedDir, err)
+	}
+	pw, ok := m.ProjectForPath(expectedDir)
+	if !ok || pw.DriveFolder != "gdrive:DEAMON/YouTube-Studio" {
+		t.Fatalf("expected ProjectForPath Drive link, got %+v ok=%v", pw, ok)
+	}
+
+	m.AppendThreadMessage("deamon-boss", ThreadMessage{
+		From:    "agent",
+		Content: "[ASK X] Should I auto-sync YouTube-Studio outputs every hour to gdrive:DEAMON/YouTube-Studio?",
+		Status:  "done",
+	})
+	proReq := httptest.NewRequest(http.MethodGet, "/api/demon/proactive", nil)
+	proRW := httptest.NewRecorder()
+	m.ServeProactive(proRW, proReq)
+	if proRW.Code != http.StatusOK || !strings.Contains(proRW.Body.String(), "[ASK X]") {
+		t.Fatalf("ServeProactive missing proactive question: %s", proRW.Body.String())
+	}
+}
+
+

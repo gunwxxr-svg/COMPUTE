@@ -703,6 +703,9 @@ func (m *Manager) composePrompt(rec *TaskRecord, agent, role string, boss BossCo
 	if opts.ParentTaskID != "" {
 		hdr.WriteString(" | ParentTask: " + opts.ParentTaskID)
 	}
+	if pw, ok := m.ProjectForPath(rec.Cwd); ok {
+		hdr.WriteString(fmt.Sprintf(" | ProjectVM: %s | ProjectDrive: %s (linked=%v)", pw.Path, pw.DriveFolder, pw.DriveLinked))
+	}
 	hdr.WriteString("]\n")
 	if strings.TrimSpace(opts.MindMarkdown) != "" {
 		hdr.WriteString("[AGENT MIND (.md)]\n")

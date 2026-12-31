@@ -101,6 +101,7 @@ func defaultBossConfig() BossConfig {
 		CooldownMinutes:         15,
 		MaxFailovers:            6,
 		MaxParallel:             3,
+		AutonomousMission:       "Continuously audit repos, projects, Google Drive sync, schedules, subagents & quotas; execute safe self-improvements and proactively ask X actionable questions ([ASK X]) with concrete next steps even when X is idle.",
 	}
 }
 
@@ -681,7 +682,8 @@ func (m *Manager) CheckBossLoopOnce() bool {
 	}
 
 	m.bossLoopMu.Lock()
-	if mission != "" && !subagentChanged && !m.lastBossWakeAt.IsZero() && now.Sub(m.lastBossWakeAt) < time.Duration(interval)*time.Second {
+	proactiveCadence := 3 * time.Minute
+	if mission != "" && !subagentChanged && !m.lastBossWakeAt.IsZero() && now.Sub(m.lastBossWakeAt) < proactiveCadence {
 		m.bossLoopMu.Unlock()
 		return false
 	}
@@ -708,9 +710,11 @@ func (m *Manager) CheckBossLoopOnce() bool {
 		subSummary = append(subSummary, line)
 	}
 	var prompt strings.Builder
-	prompt.WriteString("[15s AUTONOMOUS BOSS CHECK] Inspect current server state, subagents, schedules, and quotas. ")
+	prompt.WriteString("[24/7 PROACTIVE BOSS PULSE] Inspect active projects, Google Drive sync, subagents, schedules, and quotas. ")
 	if subagentChanged {
-		prompt.WriteString("A subagent recently updated/finished — review its thread/report and assign the next step or report concisely to X. ")
+		prompt.WriteString("A subagent recently updated/finished — review its output, improve or assign the next step, and report concisely to X. ")
+	} else {
+		prompt.WriteString("Even though X hasn't sent a new prompt, check what can be improved/automated across X's server, Drive, & projects, run safe upgrades via subagents, and ask X 1-2 smart actionable questions prefixed with `[ASK X]` so X stays ahead. ")
 	}
 	if mission != "" {
 		prompt.WriteString("Standing 24/7 Mission: " + mission + ". ")
@@ -718,7 +722,7 @@ func (m *Manager) CheckBossLoopOnce() bool {
 	if len(subSummary) > 0 {
 		prompt.WriteString("\nActive Subagents:\n" + strings.Join(subSummary, "\n"))
 	} else {
-		prompt.WriteString("\nNo subagents deployed yet — spawn subagents via `$DEMON_BIN --ctl agent-create` if needed for pending mission work.")
+		prompt.WriteString("\nNo subagents deployed yet — spawn subagents via `$DEMON_BIN --ctl agent-create` if helpful for X's workspace & goals.")
 	}
 	_, err := m.RunAgentProfile("deamon-boss", prompt.String(), "system", "")
 	return err == nil
